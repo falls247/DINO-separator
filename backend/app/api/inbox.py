@@ -1,17 +1,13 @@
-"""受信箱 API（所有 TD）。T0 時点は InboxIndex・PredictionReader（フェイク）から一覧を組み立てる。"""
+"""受信箱 API（所有 TD）。一覧は PredictionReader から候補・フラグを付け、絞り込み・並び替え・ページングする。"""
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Query, UploadFile
 
 from app.api import unique_id
 from app.contracts.api_models import (
-    CandidateOut,
-    InboxCounts,
-    InboxItem,
     InboxListResponse,
     ItemStatus,
     RescanResponse,
@@ -19,20 +15,22 @@ from app.contracts.api_models import (
     UploadResponse,
     UploadResult,
 )
-from app.contracts.interfaces import InboxIndex, PredictionReader, Settings
-from app.deps import get_inbox_index, get_prediction_reader, get_settings
-from app.fakes.files import FakeInboxIndex
+from app.contracts.errors import AppError
+from app.deps import Container, get_container
+from app.store.inbox import InboxStore, ListQuery
 
 router = APIRouter(prefix="/api", tags=["inbox"], generate_unique_id_function=unique_id)
 
-_ADDED_AT = datetime(2026, 12, 10, 9, 0, tzinfo=UTC)
+MAX_PAGE_SIZE = 5000  # フロントが一括取得して仮想化するため大きめに許可する
+
+
+def get_inbox_store(c: Container = Depends(get_container)) -> InboxStore:
+    return InboxStore(c.db, c.settings, c.path_guard)
 
 
 @router.get("/inbox", response_model=InboxListResponse)
 def list_inbox(
-    inbox: InboxIndex = Depends(get_inbox_index),
-    reader: PredictionReader = Depends(get_prediction_reader),
-    settings: Settings = Depends(get_settings),
+    c: Container = Depends(get_container),
     status: ItemStatus | None = None,
     flag: str | None = None,
     target: str | None = None,
@@ -40,59 +38,47 @@ def list_inbox(
     max_score: float | None = None,
     sort: SortKey = "score_desc",
     page: Annotated[int, Query(ge=1)] = 1,
-    page_size: Annotated[int | None, Query(ge=1)] = None,
+    page_size: Annotated[int | None, Query(ge=1, le=MAX_PAGE_SIZE)] = None,
 ) -> InboxListResponse:
-    # T0 はフィルタ・ソートを行わない（TD が実装する）。フェイクの状態をそのまま返す。
-    ids = sorted(inbox.active_item_ids())
-    preds = reader.get_many(ids)
-    states = inbox.status if isinstance(inbox, FakeInboxIndex) else {}
-    reasons = inbox.hold_reason if isinstance(inbox, FakeInboxIndex) else {}
-    refs = inbox.items if isinstance(inbox, FakeInboxIndex) else {}
-    items: list[InboxItem] = []
-    counts = {"unclassified": 0, "predicted": 0, "held": 0}
-    for i in ids:
-        st = states.get(i, "predicted")
-        counts[st] += 1
-        p = preds[i]
-        items.append(
-            InboxItem.model_validate(
-                {
-                    "id": i,
-                    "filename": refs[i].abs_path.name if i in refs else f"{i}.png",
-                    "width": 1200,
-                    "height": 1800,
-                    "size_bytes": 123456,
-                    "status": st,
-                    "hold_reason": reasons.get(i),
-                    "flags": sorted(p.flags),
-                    "candidates": [CandidateOut(**vars(c)) for c in p.candidates],
-                    "model_version": p.model_version,
-                    "stale": p.stale,
-                    "added_at": _ADDED_AT,
-                }
-            )
-        )
-    size = page_size or settings.page_size
+    size = page_size or min(c.settings.page_size, MAX_PAGE_SIZE)
+    store = InboxStore(c.db, c.settings, c.path_guard)
+    result = store.list_items(
+        c.prediction_reader,
+        ListQuery(status, flag, target, min_score, max_score, sort, page, size),
+    )
     return InboxListResponse(
-        items=items, total=len(items), page=page, page_size=size, counts=InboxCounts(**counts)
+        items=result.items,
+        total=result.total,
+        page=page,
+        page_size=size,
+        counts=result.counts,
     )
 
 
 @router.post("/inbox/upload", response_model=UploadResponse)
-def upload_images(files: list[UploadFile] = File(...)) -> UploadResponse:
-    return UploadResponse(
-        results=[
-            UploadResult(
-                filename=f.filename or "unnamed",
-                ok=True,
-                item_id=f"itm_up{n:04d}",
-                stored_filename=f.filename or "unnamed",
+def upload_images(
+    files: list[UploadFile] = File(...), store: InboxStore = Depends(get_inbox_store)
+) -> UploadResponse:
+    results: list[UploadResult] = []
+    for f in files:
+        name = f.filename or "unnamed"
+        try:
+            out = store.add_upload(name, f.file)
+            results.append(
+                UploadResult(
+                    filename=name, ok=True, item_id=out.item_id, stored_filename=out.stored_filename
+                )
             )
-            for n, f in enumerate(files, 1)
-        ]
-    )
+        except AppError as e:
+            results.append(UploadResult(filename=name, ok=False, code=e.code, message=e.message))
+        except OSError as e:
+            results.append(
+                UploadResult(filename=name, ok=False, code="INTERNAL", message=str(e.strerror or e))
+            )
+    return UploadResponse(results=results)
 
 
 @router.post("/inbox/rescan", response_model=RescanResponse)
-def rescan_inbox(inbox: InboxIndex = Depends(get_inbox_index)) -> RescanResponse:
-    return RescanResponse(added=0, removed=0, total=len(inbox.active_item_ids()))
+def rescan_inbox(store: InboxStore = Depends(get_inbox_store)) -> RescanResponse:
+    added, removed = store.sync()
+    return RescanResponse(added=added, removed=removed, total=store.count_active())

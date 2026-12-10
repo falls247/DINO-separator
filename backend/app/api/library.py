@@ -1,4 +1,4 @@
-"""ライブラリ API（所有 TD）。T0 時点は LibraryIndex（フェイク）の要約とサンプルのツリーを返す。"""
+"""ライブラリ API（所有 TD）。サービスは Container の db・settings・path_guard から要求ごとに組み立てる。"""
 
 from __future__ import annotations
 
@@ -11,78 +11,32 @@ from app.contracts.api_models import (
     ExclusionsRequest,
     ExclusionsResponse,
     LibraryTreeResponse,
-    LibraryTreeSummary,
-    TreeNode,
 )
-from app.contracts.interfaces import LibraryIndex, PathGuard, Settings
-from app.deps import get_library_index, get_path_guard, get_settings
+from app.deps import Container, get_container
+from app.store.library import LibraryStore
 
 router = APIRouter(prefix="/api", tags=["library"], generate_unique_id_function=unique_id)
 
 
-def _node(path: str, name: str, direct: int, total: int, **kw: object) -> TreeNode:
-    return TreeNode.model_validate(
-        {
-            "path": path,
-            "name": name,
-            "direct_count": direct,
-            "total_count": total,
-            "excluded": False,
-            "excluded_by_parent": False,
-            "is_unknown_dest": False,
-            **kw,
-        }
-    )
+def get_library_store(c: Container = Depends(get_container)) -> LibraryStore:
+    return LibraryStore(c.db, c.settings, c.path_guard)
 
 
 @router.get("/library/tree", response_model=LibraryTreeResponse)
-def read_library_tree(index: LibraryIndex = Depends(get_library_index)) -> LibraryTreeResponse:
-    s = index.summary()
-    root = _node(
-        "",
-        "",
-        0,
-        s.n_images,
-        children=[
-            _node(
-                "分類対象A",
-                "分類対象A",
-                3,
-                6,
-                children=[_node("分類対象A/サブX", "サブX", 3, 3, warnings=["FEW_IMAGES"])],
-            ),
-            _node(
-                "分類対象B",
-                "分類対象B",
-                0,
-                3,
-                children=[_node("分類対象B/サブY", "サブY", 3, 3)],
-            ),
-        ],
-    )
-    return LibraryTreeResponse(
-        root=root,
-        summary=LibraryTreeSummary(
-            n_targets=s.n_targets, n_destinations=s.n_destinations, n_images=s.n_images
-        ),
-        unreadable=[],
-    )
+def read_library_tree(store: LibraryStore = Depends(get_library_store)) -> LibraryTreeResponse:
+    return store.tree()
 
 
 @router.put("/library/exclusions", response_model=ExclusionsResponse)
 def update_exclusions(
-    body: ExclusionsRequest, settings: Settings = Depends(get_settings)
+    body: ExclusionsRequest, store: LibraryStore = Depends(get_library_store)
 ) -> ExclusionsResponse:
-    normalized = sorted({p.strip("/") for p in body.excluded if p.strip("/")})
-    settings.set_excluded_paths(normalized)
-    return ExclusionsResponse(excluded=normalized)
+    return store.set_exclusions(body.excluded)
 
 
 @router.post("/library/folders", response_model=CreateFolderResponse)
 def create_folder(
-    body: CreateFolderRequest, guard: PathGuard = Depends(get_path_guard)
+    body: CreateFolderRequest, store: LibraryStore = Depends(get_library_store)
 ) -> CreateFolderResponse:
-    name = guard.validate_folder_name(body.name)
-    guard.resolve_library(body.parent)  # 範囲外なら PATH_OUT_OF_ROOT
-    path = f"{body.parent.strip('/')}/{name}" if body.parent.strip("/") else name
-    return CreateFolderResponse(path=path, created=True)
+    path, created = store.create_folder(body.parent, body.name)
+    return CreateFolderResponse(path=path, created=created)

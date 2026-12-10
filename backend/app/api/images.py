@@ -1,33 +1,59 @@
-"""画像配信 API（所有 TD）。T0 時点は単色の PNG を返す。レスポンスはバイナリのためモデルなし。"""
+"""画像配信 API（所有 TD）。ID（受信箱の item_id）指定のみ。パス指定は受け付けない。"""
 
 from __future__ import annotations
 
-import io
+import mimetypes
 from typing import Any
 
-from fastapi import APIRouter, Response
-from PIL import Image
+from fastapi import APIRouter, Depends, Request, Response
+from fastapi.responses import FileResponse
 
 from app.api import unique_id
+from app.contracts.errors import AppError
+from app.deps import Container, get_container
+from app.store.fsops import sha256_file
+from app.store.operations import FileOperations
+from app.store.thumbs import get_thumbnail
 
 router = APIRouter(prefix="/api", tags=["images"], generate_unique_id_function=unique_id)
 
-_PNG: dict[int | str, dict[str, Any]] = {
-    200: {"content": {"image/png": {}}, "description": "PNG（T0 はダミー画像）"}
+_IMG: dict[int | str, dict[str, Any]] = {
+    200: {"content": {"image/webp": {}, "image/*": {}}, "description": "画像"}
 }
+CACHE_CONTROL = "private, max-age=3600"
 
 
-def _png(size: tuple[int, int]) -> Response:
-    buf = io.BytesIO()
-    Image.new("RGB", size, (128, 160, 200)).save(buf, format="PNG")
-    return Response(content=buf.getvalue(), media_type="image/png")
+def _not_modified(request: Request, etag: str) -> bool:
+    return request.headers.get("if-none-match") == etag
 
 
-@router.get("/images/{item_id}/thumb", response_class=Response, responses=_PNG)
-def read_thumbnail(item_id: str) -> Response:
-    return _png((64, 96))
+@router.get("/images/{item_id}/thumb", response_class=Response, responses=_IMG)
+def read_thumbnail(
+    item_id: str, request: Request, c: Container = Depends(get_container)
+) -> Response:
+    ops = FileOperations(c.db, c.settings, c.path_guard)
+    path, sha = ops.current_location(item_id)
+    sha = sha or sha256_file(path)
+    etag = f'"{sha}-t"'
+    headers = {"Cache-Control": CACHE_CONTROL, "ETag": etag}
+    if _not_modified(request, etag):
+        return Response(status_code=304, headers=headers)
+    thumb = get_thumbnail(path, sha, c.settings.data_dir)
+    return FileResponse(thumb, media_type="image/webp", headers=headers)
 
 
-@router.get("/images/{item_id}/full", response_class=Response, responses=_PNG)
-def read_full_image(item_id: str) -> Response:
-    return _png((256, 384))
+@router.get("/images/{item_id}/full", response_class=Response, responses=_IMG)
+def read_full_image(
+    item_id: str, request: Request, c: Container = Depends(get_container)
+) -> Response:
+    ops = FileOperations(c.db, c.settings, c.path_guard)
+    path, sha = ops.current_location(item_id)
+    media = mimetypes.guess_type(path.name)[0]
+    if media is None or not media.startswith("image/"):
+        raise AppError("INVALID_IMAGE", f"unsupported image type: {path.name}")
+    st = path.stat()
+    etag = f'"{sha or f"{st.st_size}-{st.st_mtime_ns}"}-f"'
+    headers = {"Cache-Control": CACHE_CONTROL, "ETag": etag}
+    if _not_modified(request, etag):
+        return Response(status_code=304, headers=headers)
+    return FileResponse(path, media_type=media, headers=headers)

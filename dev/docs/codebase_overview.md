@@ -51,6 +51,11 @@
 | `backend/app/ml/extractor.py` | 抽出器 Protocol `Extractor`、`DinoExtractor`（HF `AutoModel`）、`ExtractorOOM`、`ModelLoadError` | TB |
 | `backend/app/ml/features.py` | `CachedFeatureStore`、`PREPROCESS_VERSION`、`prune` コマンド | TB |
 | `backend/scripts/bench_features.py` | 1画像あたりの時間と VRAM の計測（V1・V5 用） | TB |
+| `backend/app/store/fsops.py` | ファイル操作の土台。名前の予約（O_EXCL）、`move_without_overwrite`、唯一の削除関数 `remove_file_safely` | TD |
+| `backend/app/store/library.py` | `LibraryStore`（LibraryIndex 実装）。走査、ツリー、除外、フォルダ作成 | TD |
+| `backend/app/store/inbox.py` | `InboxStore`（InboxIndex 実装）。temp の同期、アップロード、一覧 | TD |
+| `backend/app/store/operations.py` | 保存・該当なし保存・保留・取り消し、操作ログ | TD |
+| `backend/app/store/thumbs.py` | サムネイル（`data_dir/thumbs/<sha[:2]>/<sha>.v1.webp`） | TD |
 | `backend/app/api/*.py` | ルーター。ファイルの所有は `00-overview.md` 6節 | 各トラック |
 | `backend/app/export_openapi.py` | `openapi.json` と `docs/samples/` の生成 | T0 |
 | `backend/migrations/` | `NNN_<トラック>_<名前>.sql`。番号帯は T0a 8節 | 各トラック |
@@ -88,6 +93,9 @@
 | `tests/unit/tb/test_preprocess.py` | 縦長・横長・正方形・極端な比率・小画像・透過・白黒・EXIF で、16 の倍数と比率の維持、タイルの被覆 |
 | `tests/unit/tb/test_features.py` | 2回目に計算しない、署名やパラメータ変更で再計算、移動・改名で再計算しない、OOM と壊れた画像で止まらない |
 | `tests/unit/tb/test_dino_gpu.py`（gpu） | 実モデルの出力が L2 正規化され、同じ画像で同じ結果になる |
+| `tests/unit/td/test_files_safety.py` | 上書きしない・連番、範囲外の保存先の拒否、別ドライブ移動、取り消しの正常系と失敗系、削除箇所が1つだけであること |
+| `tests/unit/td/test_library.py` | 走査（多階層・壊れた画像・隠しファイル・日本語名）、除外の継承、該当なし保存先の除外、保存した画像が次の学習用サンプルに入る |
+| `tests/unit/td/test_inbox_images.py` | アップロード（連番・形式不一致・上限超過）、一覧の絞り込み、サムネイル |
 | `tests/unit/ta/test_app.py` | SSE の途中接続と終了、エラー形式、静的配信 |
 
 ## 8. 落とし穴
@@ -112,6 +120,15 @@
 - DINOv3 の出力は [CLS, レジスター（`config.num_register_tokens` 個）, パッチ…]。パッチ平均はレジスターを除いて取る
 - VRAM 不足は `ExtractorOOM` に変換し、バッチを半分にして再試行する。バッチ 1 でも失敗した画像は `FeatureResult.failures` に入る。一方、重みが取得できない `ModelLoadError` は `get_or_compute` から送出する（全画像が失敗扱いになって原因が見えなくなるのを避けるため）。ジョブでは JOB_FAILED になる
 - DINOv3 の重みは gated。Hugging Face で利用申請が承認されていないと 403 になる
+
+- ユーザーのファイルを消すのは `fsops.remove_file_safely` だけ（自分で予約したファイルの片付けと、別ドライブ移動で元と複製の sha256 が一致した場合の元ファイル）。移動は `move_without_overwrite` に集約。削除を足すと `test_only_one_function_deletes_files`（ast による静的検査）が落ちる
+- 保存先の名前は O_EXCL で予約してから使う。「存在確認してから作る」書き方に変えない（競合で上書きが起きる）
+- 移動済みの受信箱の行（`moved=1`）は消さず、取り消しで同じ `item_id` に戻す。`path` の一意性は `moved=0` の行だけ（部分一意インデックス）
+- temp の同期は一覧・`pending`・移動・取り消しの開始時に行う。temp が存在しないときは同期しない（ドライブ未接続で受信箱を消さないため）
+- 同期・移動・取り消し・アップロードはプロセス内の `FILE_LOCK`（RLock）で直列化する。複数プロセスでの起動は想定しない
+- TD のルーターは `Container.inbox_index` を使わず、要求ごとに `InboxStore` を組み立てる。配線では同じ DB を共有する `InboxStore` を `inbox_index` に入れる（別の実体を入れると状態がずれる）
+- 正解ルート内の該当なし保存先は、ツリーで配下すべてに `is_unknown_dest` を付け、学習・候補・合計から常に除く。正解ルート外なら `images` に登録しない
+- 走査はシンボリックリンクを辿らず、隠しファイル・隠しフォルダを除く。フォルダ作成は親が無ければ NOT_FOUND（上位を作らない）
 
 ## 9. 調べ方
 

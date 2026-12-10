@@ -52,6 +52,7 @@
 | `backend/app/ml/extractor.py` | 抽出器 Protocol `Extractor`、`DinoExtractor`（HF `AutoModel`）、`ExtractorOOM`、`ModelLoadError` | TB |
 | `backend/app/ml/features.py` | `CachedFeatureStore`、`PREPROCESS_VERSION`、`prune` コマンド | TB |
 | `backend/scripts/bench_features.py` | 1画像あたりの時間と VRAM の計測（V1・V5 用） | TB |
+| `backend/scripts/make_tiny_dinov3.py` | 乱数初期化の小さな DINOv3（HF 形式）をフォルダに作る。実重みなしでパス指定と抽出の経路を確かめる | TB |
 | `backend/app/ml/trainer.py` | `SklearnTrainer`、成果物 `ClassifierArtifact`・`Stage2Model`、候補生成 `rank_destinations`・`combine_rows`（予測と共有） | TC |
 | `backend/app/ml/predictor.py` | `SklearnPredictor`（成果物を版ごとに LRU 3 件でキャッシュ） | TC |
 | `backend/app/ml/model_store.py` | `SqliteModelStore`（`data_dir/models/v{n}/{model.joblib, meta.json}`、models テーブル） | TC |
@@ -134,6 +135,7 @@
 | `tests/unit/ta/test_jobs.py` | 直列実行、失敗の記録、再起動時の後始末、重複投入 |
 | `tests/unit/tb/test_preprocess.py` | 縦長・横長・正方形・極端な比率・小画像・透過・白黒・EXIF で、16 の倍数と比率の維持、タイルの被覆 |
 | `tests/unit/tb/test_features.py` | 2回目に計算しない、署名やパラメータ変更で再計算、移動・改名で再計算しない、OOM と壊れた画像で止まらない |
+| `tests/unit/tb/test_local_model.py` | パス指定の読み込み（小さな DINOv3 を CPU で）、次元と L2 正規化、前処理設定なしの既定値、フォルダ・config・重みがない場合のエラー、識別子とキャッシュ |
 | `tests/unit/tb/test_dino_gpu.py`（gpu） | 実モデルの出力が L2 正規化され、同じ画像で同じ結果になる |
 | `tests/unit/td/test_files_safety.py` | 上書きしない・連番、範囲外の保存先の拒否、別ドライブ移動、取り消しの正常系と失敗系、削除箇所が1つだけであること |
 | `tests/unit/td/test_library.py` | 走査（多階層・壊れた画像・隠しファイル・日本語名）、除外の継承、該当なし保存先の除外、保存した画像が次の学習用サンプルに入る |
@@ -168,6 +170,9 @@
 - DINOv3 の出力は [CLS, レジスター（`config.num_register_tokens` 個）, パッチ…]。パッチ平均はレジスターを除いて取る
 - VRAM 不足は `ExtractorOOM` に変換し、バッチを半分にして再試行する。バッチ 1 でも失敗した画像は `FeatureResult.failures` に入る。一方、重みが取得できない `ModelLoadError` は `get_or_compute` から送出する（全画像が失敗扱いになって原因が見えなくなるのを避けるため）。ジョブでは JOB_FAILED になる
 - DINOv3 の重みは gated。Hugging Face で利用申請が承認されていないと 403 になる
+- モデルの識別子は `features.model_identity(settings)` の1か所で決める。`model_path` があれば `local:<絶対パス>`、なければ `model_id`。署名・キャッシュ鍵・抽出器の作り直しの判定はすべてこれを使う。フォルダを移動すると別モデル扱いになる
+- `model_path` のフォルダの `preprocessor_config.json` は JSON を直接読む（最小の設定ファイルでは `AutoImageProcessor` が失敗するため）。ファイルがなければ ImageNet の値を使う
+- `prune` コマンドの `--model-id` には識別子を渡す（`model_path` 使用時は `local:<絶対パス>`）。通常の ID を渡すと、パス指定のキャッシュがすべて未使用として消える（特徴は作り直せるが時間がかかる）
 
 - ユーザーのファイルを消すのは `fsops.remove_file_safely` だけ（自分で予約したファイルの片付けと、別ドライブ移動で元と複製の sha256 が一致した場合の元ファイル）。移動は `move_without_overwrite` に集約。削除を足すと `test_only_one_function_deletes_files`（ast による静的検査）が落ちる
 - 保存先の名前は O_EXCL で予約してから使う。「存在確認してから作る」書き方に変えない（競合で上書きが起きる）

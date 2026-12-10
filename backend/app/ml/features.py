@@ -30,6 +30,17 @@ PREPROCESS_VERSION = 1
 FEATURES_DIR = "features"
 
 
+def model_identity(settings: Settings) -> str:
+    """モデルの識別子。model_path があれば "local:<絶対パス>"、なければ model_id。
+
+    signature()・キャッシュ鍵・抽出器の作り直しの判定はすべてこれを使う。
+    """
+    path = getattr(settings, "model_path", None)
+    if path is not None:
+        return "local:" + str(Path(path).resolve())
+    return settings.model_id
+
+
 def _params(settings: Settings) -> str:
     return f"{settings.long_side}:{settings.tile_overlap}:{settings.min_short_side}"
 
@@ -41,7 +52,7 @@ def _key_hash(model_id: str, version: int, params: str) -> str:
 class CachedFeatureStore:
     """Settings、Database（features テーブルは migrations/200_TB_features.sql）、抽出器を受ける。
 
-    extractor を省略すると DinoExtractor(settings.model_id) を遅延生成する（model_id が変われば作り直す）。
+    extractor を省略すると DinoExtractor を遅延生成する（model_identity が変われば作り直す）。
     """
 
     def __init__(
@@ -49,20 +60,20 @@ class CachedFeatureStore:
         settings: Settings,
         db: Database,
         extractor: Extractor | None = None,
-        extractor_factory: Callable[[str], Extractor] | None = None,
+        extractor_factory: Callable[[str, Path | None], Extractor] | None = None,
     ) -> None:
         self._settings = settings
         self._db = db
         self._injected = extractor
         self._factory = extractor_factory or DinoExtractor
-        self._lazy: tuple[str, Extractor] | None = None
+        self._lazy: tuple[str, Extractor] | None = None  # (model_identity, 抽出器)
         self._lock = threading.Lock()
         self._batch_cap: int | None = None  # OOM で下げた上限。プロセス内で保持
 
     # --- FeatureStore ---
     def signature(self) -> FeatureSignature:
         return FeatureSignature(
-            self._settings.model_id, PREPROCESS_VERSION, _params(self._settings)
+            model_identity(self._settings), PREPROCESS_VERSION, _params(self._settings)
         )
 
     def has(self, sha256: str) -> bool:
@@ -76,7 +87,7 @@ class CachedFeatureStore:
 
     # --- 内部：キャッシュ ---
     def _key(self) -> tuple[str, int, str]:
-        return self._settings.model_id, PREPROCESS_VERSION, _params(self._settings)
+        return model_identity(self._settings), PREPROCESS_VERSION, _params(self._settings)
 
     def _rel_path(self, sha: str) -> str:
         return f"{FEATURES_DIR}/{_key_hash(*self._key())}/{sha}.npz"
@@ -133,11 +144,12 @@ class CachedFeatureStore:
     def _extractor(self) -> Extractor:
         if self._injected is not None:
             return self._injected
-        model_id = self._settings.model_id
-        if self._lazy is None or self._lazy[0] != model_id:
+        ident = model_identity(self._settings)
+        if self._lazy is None or self._lazy[0] != ident:
             if self._lazy is not None:
                 self._lazy[1].close()
-            self._lazy = (model_id, self._factory(model_id))
+            path = getattr(self._settings, "model_path", None)
+            self._lazy = (ident, self._factory(self._settings.model_id, path))
         return self._lazy[1]
 
     def _embed(self, ex: Extractor, arrays: list[np.ndarray]) -> list[np.ndarray] | str:

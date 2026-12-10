@@ -214,3 +214,16 @@ ADR-008 の一覧に、次を加える。
 - テストは SOW の「テスト」節の項目を満たす最小限にする。重複を避け、パラメタライズで束ねる。同じ失敗の修正と再実行は2サイクルまで
 - 乱数は固定する。秘密情報（Hugging Face のトークンなど）をコード・ログ・文書に書かない
 - 報告は、変更概要と変更ファイル、実行したコマンドと結果、未解決の問題、重要な判断と残存リスク、`codebase_overview.md` に載せるべき事項（意図・不変条件・落とし穴を数行）とする
+
+## 10. モデルのパス指定（2026-12-10 追加）
+
+DINOv3 の重みを Hugging Face から直接取らず、ローカルのフォルダから読めるようにする。
+
+- 設定：`[extractor] model_path`（文字列、省略可）。絶対パス、または config.toml のあるフォルダ基準の相対パス。API では `settings.extractor.model_path`（null は未指定）
+- `Settings.model_path -> Path | None`：絶対パスに解決済みの値
+- 形式：Hugging Face 形式のフォルダ（`config.json` と `model.safetensors` または `pytorch_model.bin`。`preprocessor_config.json` は任意）。`preprocessor_config.json` がなければ ImageNet の mean `(0.485, 0.456, 0.406)`、std `(0.229, 0.224, 0.225)` を使い、その旨をログに出す
+- 読み込み：`model_path` が設定されていれば、そのフォルダから `local_files_only=True` で読む（ネットワークに出ない）。未設定なら従来どおり `model_id` で Hugging Face から取得する
+- モデルの識別子：特徴キャッシュの鍵と `FeatureSignature.model_id` は、`model_path` があれば `"local:" + 解決済みの絶対パス`、なければ `model_id`。フォルダを移動すると別のモデルとして扱われ、特徴の作り直しと再学習が必要になる（取り違えを防ぐため、安全側に倒す）
+- 検証：PUT 時、`model_path` が指定されていれば、存在するフォルダで `config.json` を含むこと。不正なら `INVALID_SETTINGS`。起動時・稼働中に見つからない場合は止めずに warnings に出す（ドライブ未接続に備える）
+- `requires_reextract`：`model_id`・`long_side` に加えて、`model_path` が変わったときも true
+- 抽出器は実行デバイスを引数で受ける（`None` は CUDA があれば CUDA）。設定項目にはしない。単体テストは CPU で動かす

@@ -33,6 +33,17 @@ uv sync --no-group ml   # GPU なし・CI 用。torch と transformers を入れ
 
 重みは初回の学習または分類で自動的にダウンロードされ、Hugging Face のキャッシュ（`~/.cache/huggingface`）に残る。
 
+### 重みをローカルのフォルダから読む（`model_path`）
+
+重みを先にダウンロードしておき、そのフォルダを指定して読み込むこともできる。指定するとモデル ID より優先し、ネットワークに接続しない。
+
+1. 承認後に、重みを任意のフォルダへ保存する。例：`uv run huggingface-cli download facebook/dinov3-vitl16-pretrain-lvd1689m --local-dir D:/models/dinov3-vitl16`
+2. config.toml の `[extractor]` に `model_path = "D:/models/dinov3-vitl16"` を書くか、設定画面の「モデルのフォルダ（任意）」に入れる。相対パスは config.toml のあるフォルダ基準
+3. フォルダは Hugging Face 形式であること（`config.json` と `model.safetensors` または `pytorch_model.bin`）。`preprocessor_config.json` がなければ ImageNet の平均・標準偏差を使う
+4. モデルの区別はフォルダの絶対パスで行う。フォルダを移動したり、`model_path` を設定・解除したりすると別のモデルとして扱われ、特徴の作り直しと再学習が必要になる
+
+Meta が配布する `.pth` 形式の重みは、そのままでは読めない（Hugging Face 形式への変換が必要）。
+
 ## 4. 初回起動
 
 ```bash

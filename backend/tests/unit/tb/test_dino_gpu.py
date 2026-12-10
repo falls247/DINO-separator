@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import numpy as np
@@ -15,6 +16,9 @@ from app.store.db import Database
 @pytest.mark.gpu
 def test_real_dinov3(tmp_path: Path) -> None:
     s = FakeSettings(tmp_path)
+    local = os.environ.get("DINO_SEPARATOR_TEST_MODEL_PATH")
+    if local:
+        s.model_path = Path(local)
     db = Database(s.data_dir / "dino.sqlite3")
     db.migrate()
     p = tmp_path / "a.png"

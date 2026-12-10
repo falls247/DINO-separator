@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -74,6 +75,10 @@ class FakeModelIdSettings:
     @property
     def model_id(self) -> str:
         return self._model_id
+
+    @property
+    def model_path(self) -> Path | None:
+        return None  # 軽い抽出器は重みを読まない。実モデルのパス設定と鍵が混ざらないようにする
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)

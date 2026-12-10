@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
-import { errorMessage, patchSettings } from '../../api/client';
+import { ApiError, errorMessage, patchSettings } from '../../api/client';
 import { qk, useSettings } from '../../api/queries';
 import type { SettingsBody, SettingsResponse } from '../../api/types';
 import { ConfirmDialog } from '../../components/Dialog';
@@ -30,6 +30,7 @@ export function SettingsPage() {
   const { data, error, refetch, isPending } = useSettings();
   const [draft, setDraft] = useState<SettingsBody | null>(null);
   const [confirm, setConfirm] = useState(false);
+  const [fieldError, setFieldError] = useState<string | null>(null);
   const [last, setLast] = useState<{ at: number; res: SettingsResponse } | null>(null);
   const setTheme = useUi((s) => s.setTheme);
 
@@ -48,16 +49,23 @@ export function SettingsPage() {
       setDraft(null);
       setLast({ at: Date.now(), res });
       toast.success('設定を保存した（config.toml）');
+      setFieldError(null);
     },
-    onError: (e) => toast.error(`保存できなかった：${errorMessage(e)}`),
+    onError: (e) => {
+      if (e instanceof ApiError && e.code === 'INVALID_SETTINGS') setFieldError(e.message);
+      toast.error(`保存できなかった：${errorMessage(e)}`);
+    },
   });
 
   if (error) return <div className="p-5"><ErrorNote error={error} onRetry={() => void refetch()} /></div>;
   if (isPending || !cur || !server) return <div className="p-5 text-muted">読み込み中…</div>;
 
   const update = (fn: (s: SettingsBody) => SettingsBody) => setDraft(fn(structuredClone(cur)));
-  const modelChanged = cur.extractor.model_id !== server.extractor.model_id || (cur.extractor.long_side ?? 0) !== (server.extractor.long_side ?? 0);
-  const doSave = () => save.mutate(cur);
+  const modelChanged = cur.extractor.model_id !== server.extractor.model_id || (cur.extractor.model_path ?? null) !== (server.extractor.model_path ?? null) || (cur.extractor.long_side ?? 0) !== (server.extractor.long_side ?? 0);
+  const doSave = () => {
+    setFieldError(null);
+    save.mutate(cur);
+  };
   const warnings = [...(data.warnings ?? [])];
   const c = cur.classifier;
 
@@ -161,6 +169,10 @@ export function SettingsPage() {
         <Card title="特徴抽出">
           <Field label="モデル ID" hint="変更すると全画像の特徴を作り直す必要がある（保存時に確認する）">
             <input aria-label="モデル ID" className={`${inputCls} w-full font-mono`} value={cur.extractor.model_id} onChange={(e) => update((s) => ({ ...s, extractor: { ...s.extractor, model_id: e.target.value } }))} />
+          </Field>
+          <Field label="モデルのフォルダ（任意）" hint="Hugging Face 形式のフォルダ（config.json と model.safetensors）。指定するとモデル ID より優先し、ネットワークに接続しない。相対パスは config.toml のあるフォルダ基準。">
+            <input aria-label="モデルのフォルダ" aria-invalid={!!fieldError} placeholder="未指定（モデル ID から取得）" className={`${inputCls} w-full font-mono`} value={cur.extractor.model_path ?? ''} onChange={(e) => update((s) => ({ ...s, extractor: { ...s.extractor, model_path: e.target.value.trim() === '' ? null : e.target.value } }))} />
+            {fieldError && <p role="alert" data-testid="settings-error" className="mt-1 text-xs text-danger">{fieldError}</p>}
           </Field>
           <Field label="長辺の上限（px）">
             <NumInput label="長辺の上限" value={cur.extractor.long_side} min={64} step={32} onChange={(v) => update((s) => ({ ...s, extractor: { ...s.extractor, long_side: Math.max(64, Math.round(v)) } }))} />

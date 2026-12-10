@@ -2,9 +2,18 @@
 
 from __future__ import annotations
 
+import json
+import logging
+from pathlib import Path
 from typing import Any, Protocol
 
 import numpy as np
+
+log = logging.getLogger(__name__)
+
+IMAGENET_MEAN: tuple[float, ...] = (0.485, 0.456, 0.406)
+IMAGENET_STD: tuple[float, ...] = (0.229, 0.224, 0.225)
+WEIGHT_FILES = ("model.safetensors", "pytorch_model.bin")
 
 
 class ExtractorOOM(Exception):
@@ -42,9 +51,20 @@ def _explain_load_error(model_id: str, exc: BaseException) -> str:
             f"モデル '{model_id}' の重みを取得できない。Hugging Face での利用申請が未承認、"
             "またはトークン未設定の可能性（`huggingface-cli login` と申請状況を確認）。"
         )
-    if any(k in low for k in ("connect", "network", "resolve", "timed out", "offline")):
+    if "/" not in model_id[:1] and any(k in low for k in ("connect", "network", "resolve", "timed out", "offline")):
         return f"モデル '{model_id}' の取得でネットワークエラー: {type(exc).__name__}"
     return f"モデル '{model_id}' を読み込めない: {type(exc).__name__}: {str(exc)[:200]}"
+
+
+def _check_local_dir(path: Path) -> None:
+    if not path.is_dir():
+        raise ModelLoadError(f"モデルのフォルダが見つからない（ドライブ未接続の可能性）: {path}")
+    if not (path / "config.json").is_file():
+        raise ModelLoadError(f"モデルのフォルダに config.json がない: {path}")
+    if not any((path / w).is_file() for w in WEIGHT_FILES):
+        raise ModelLoadError(
+            f"モデルのフォルダに重みファイル（{' または '.join(WEIGHT_FILES)}）がない: {path}"
+        )
 
 
 class DinoExtractor:
@@ -54,8 +74,12 @@ class DinoExtractor:
     CUDA があれば fp16、なければ fp32。
     """
 
-    def __init__(self, model_id: str, device: str | None = None) -> None:
+    def __init__(
+        self, model_id: str, model_path: Path | None = None, device: str | None = None
+    ) -> None:
+        """model_path があればそのフォルダから local_files_only で読む。device: None は CUDA があれば CUDA。"""
         self.model_id = model_id
+        self.model_path = model_path
         self._device = device
         self._model: Any = None
         self._mean: tuple[float, ...] = ()
@@ -71,15 +95,31 @@ class DinoExtractor:
 
         device = self._device or ("cuda" if torch.cuda.is_available() else "cpu")
         dtype = torch.float16 if device.startswith("cuda") else torch.float32
+        src: str = self.model_id
+        local = self.model_path is not None
+        if self.model_path is not None:
+            _check_local_dir(self.model_path)
+            src = str(self.model_path)
         try:
-            proc = AutoImageProcessor.from_pretrained(self.model_id)
-            model = AutoModel.from_pretrained(self.model_id, dtype=dtype)
+            model = AutoModel.from_pretrained(src, dtype=dtype, local_files_only=local)
+            if local and not (Path(src) / "preprocessor_config.json").is_file():
+                log.warning("preprocessor_config.json がないため ImageNet の mean/std を使う: %s", src)
+                mean, std = IMAGENET_MEAN, IMAGENET_STD
+            elif local:
+                cfg_json = json.loads((Path(src) / "preprocessor_config.json").read_text("utf-8"))
+                mean = tuple(float(v) for v in cfg_json["image_mean"])
+                std = tuple(float(v) for v in cfg_json["image_std"])
+            else:
+                proc = AutoImageProcessor.from_pretrained(src, local_files_only=local)
+                mean, std = tuple(float(v) for v in proc.image_mean), tuple(
+                    float(v) for v in proc.image_std
+                )
         except Exception as exc:  # 401/403・ネットワーク・名前違いを利用者向けの文にする
-            raise ModelLoadError(_explain_load_error(self.model_id, exc)) from exc
+            raise ModelLoadError(_explain_load_error(src, exc)) from exc
         model.to(device).eval()
         self._device = device
-        self._mean = tuple(float(v) for v in proc.image_mean)
-        self._std = tuple(float(v) for v in proc.image_std)
+        self._mean = tuple(mean)
+        self._std = tuple(std)
         cfg = model.config
         self._n_reg = int(getattr(cfg, "num_register_tokens", 0) or 0)
         self._dim = 2 * int(cfg.hidden_size)

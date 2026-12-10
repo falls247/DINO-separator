@@ -54,6 +54,7 @@ mixed_confidence = 0.7
 
 [extractor]
 model_id = "{DEFAULT_MODEL_ID}"
+# model_path = "D:/models/dinov3-vitl16"  # 重みのローカルフォルダ（HF 形式）。指定時は model_id より優先
 long_side = 768              # 変更すると特徴の作り直しが必要
 tile_overlap = 0.2
 min_short_side = 224
@@ -89,6 +90,7 @@ def _deep_merge(base: dict[str, Any], over: dict[str, Any]) -> dict[str, Any]:
 def _default_dict() -> dict[str, Any]:
     d = tomllib.loads(DEFAULT_TEMPLATE)
     d["paths"].setdefault("unknown_dest", None)
+    d["extractor"].setdefault("model_path", None)
     d["classifier"].setdefault("tau1", None)
     d["classifier"].setdefault("tau2", None)
     return d
@@ -245,6 +247,11 @@ class ConfigSettings:
         return self._cur().extractor.model_id
 
     @property
+    def model_path(self) -> Path | None:
+        v = self._cur().extractor.model_path
+        return self._resolve(v) if v else None
+
+    @property
     def long_side(self) -> int:
         return self._cur().extractor.long_side
 
@@ -326,6 +333,12 @@ class ConfigSettings:
         for label, p in (("library_root", lib), ("temp_dir", tmp), ("unknown_dest", unk)):
             if p is not None and not p.is_dir():
                 out.append(f"[paths.{label}] folder does not exist: {p}")
+        if body.extractor.model_path:
+            mp = self._resolve(body.extractor.model_path)
+            if not mp.is_dir():
+                out.append(f"[extractor.model_path] folder does not exist: {mp}")
+            elif not (mp / "config.json").is_file():
+                out.append(f"[extractor.model_path] config.json not found in: {mp}")
         if _is_nested(lib.resolve(), tmp.resolve()):
             out.append("[paths] library_root and temp_dir must not contain each other")
         if unk is not None and _is_nested(unk.resolve(), tmp.resolve()):
@@ -356,6 +369,7 @@ class ConfigSettings:
             resp.requires_reextract = (
                 old.extractor.model_id != body.extractor.model_id
                 or old.extractor.long_side != body.extractor.long_side
+                or old.extractor.model_path != body.extractor.model_path
             )
             return resp
 

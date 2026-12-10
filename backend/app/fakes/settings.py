@@ -28,6 +28,7 @@ class FakeSettings:
         self.unknown_dest: Path | None = None
         self.data_dir: Path = self.base / "data"
         self.model_id: str = "facebook/dinov3-vitl16-pretrain-lvd1689m"
+        self.model_path: Path | None = None
         self.long_side: int = 768
         self.tile_overlap: float = 0.2
         self.min_short_side: int = 224
@@ -73,6 +74,7 @@ def settings_to_body(s: FakeSettings) -> SettingsBody:
         ),
         extractor=ExtractorSettings(
             model_id=s.model_id,
+            model_path=str(s.model_path) if s.model_path else None,
             long_side=s.long_side,
             tile_overlap=s.tile_overlap,
             min_short_side=s.min_short_side,
@@ -98,7 +100,9 @@ class FakeSettingsAdmin:
     def update(self, body: SettingsBody) -> SettingsResponse:
         s = self.settings
         reextract = (
-            body.extractor.model_id != s.model_id or body.extractor.long_side != s.long_side
+            body.extractor.model_id != s.model_id
+            or body.extractor.long_side != s.long_side
+            or (body.extractor.model_path or None) != (str(s.model_path) if s.model_path else None)
         )
         s.library_root = Path(body.paths.library_root)
         s.temp_dir = Path(body.paths.temp_dir)
@@ -111,6 +115,7 @@ class FakeSettingsAdmin:
         s.global_weight, s.mixed_confidence = c.global_weight, c.mixed_confidence
         e = body.extractor
         s.model_id, s.long_side, s.tile_overlap = e.model_id, e.long_side, e.tile_overlap
+        s.model_path = Path(e.model_path) if e.model_path else None
         s.min_short_side, s.batch_size = e.min_short_side, e.batch_size
         s.upload_max_bytes = body.upload.max_size_mb * 1024 * 1024
         s.theme, s.page_size = body.ui.theme, body.ui.page_size

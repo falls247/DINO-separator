@@ -90,7 +90,7 @@ const DEFAULT_SETTINGS: SettingsBody = {
     global_weight: 0.5,
     mixed_confidence: 0.7,
   },
-  extractor: { model_id: 'facebook/dinov3-vitl16-pretrain-lvd1689m', long_side: 768, tile_overlap: 0.2, min_short_side: 224, batch_size: 8 },
+  extractor: { model_id: 'facebook/dinov3-vitl16-pretrain-lvd1689m', model_path: null, long_side: 768, tile_overlap: 0.2, min_short_side: 224, batch_size: 8 },
   upload: { max_size_mb: 50 },
   ui: { theme: 'system', page_size: 200 },
 };
@@ -203,13 +203,15 @@ export class MockDb {
     if (!body.paths.library_root.trim()) throw bad('正解ルートが空');
     if (!body.paths.temp_dir.trim()) throw bad('temp フォルダが空');
     if (body.paths.unknown_dest && body.paths.unknown_dest === body.paths.temp_dir) throw bad('該当なし保存先に temp フォルダと同じ場所は指定できない');
+    const mp = body.extractor.model_path;
+    if (mp && /missing|invalid/i.test(mp)) throw bad(`モデルのフォルダが見つからない、または config.json・model.safetensors がない: ${mp}`);
     const c = body.classifier;
     if (!Number.isInteger(c.top_k ?? 3) || (c.top_k ?? 3) < 1 || (c.top_k ?? 3) > 10) throw bad('候補の表示件数は 1〜10');
     for (const t of [c.tau1, c.tau2]) if (t != null && (t < 0 || t > 1)) throw bad('しきい値は 0〜1');
     if ((c.min_class_size ?? 5) < 1) throw bad('少数クラスの警告枚数は 1 以上');
     if ((body.ui.page_size ?? 200) < 1) throw bad('一覧の表示件数は 1 以上');
     const reextract =
-      body.extractor.model_id !== this.settings.extractor.model_id || (body.extractor.long_side ?? 768) !== (this.settings.extractor.long_side ?? 768);
+      body.extractor.model_id !== this.settings.extractor.model_id || (body.extractor.model_path ?? null) !== (this.settings.extractor.model_path ?? null) || (body.extractor.long_side ?? 768) !== (this.settings.extractor.long_side ?? 768);
     const next = normalizeSettings(body);
     next.training.excluded = this.normalizeExclusions(next.training.excluded ?? []);
     this.settings = next;

@@ -2301,6 +2301,17 @@
             "type": "string",
             "title": "Model Id"
           },
+          "model_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Path"
+          },
           "long_side": {
             "type": "integer",
             "minimum": 64.0,

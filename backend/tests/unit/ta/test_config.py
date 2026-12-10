@@ -114,3 +114,31 @@ def test_crash_during_write_keeps_original(
         cfg.update(body)
     assert path.read_bytes() == before
     assert not (env / "config.toml.tmp").exists()
+
+
+@pytest.mark.parametrize("kind", ["missing", "no_config_json", "ok"])
+def test_model_path_roundtrip_and_validation(env: Path, cfg: ConfigSettings, kind: str) -> None:
+    path = env / "config.toml"
+    assert cfg.model_path is None and "# model_path" in path.read_text(encoding="utf-8")
+    folder = env / "models" / "m"
+    if kind != "missing":
+        folder.mkdir(parents=True)
+    if kind == "ok":
+        (folder / "config.json").write_text("{}")
+    body = cfg.snapshot().settings.model_copy(deep=True)
+    body.extractor.model_path = "models/m"
+    if kind != "ok":
+        with pytest.raises(AppError) as ei:
+            cfg.update(body)
+        assert ei.value.code == "INVALID_SETTINGS"
+        return
+    assert cfg.update(body).requires_reextract is True
+    assert 'model_path = "models/m"' in path.read_text(encoding="utf-8")
+    assert ConfigSettings(path).model_path == folder
+    body.extractor.model_path = None
+    cfg.update(body)
+    assert cfg.model_path is None and 'model_path = "models/m"' not in path.read_text("utf-8")
+    # 稼働中に見つからなくなっても止めず warnings に出る
+    path.write_text(path.read_text("utf-8").replace("[extractor]", '[extractor]\nmodel_path = "gone"'))
+    assert cfg.model_path == env / "gone"
+    assert any("model_path" in w for w in cfg.snapshot().warnings)

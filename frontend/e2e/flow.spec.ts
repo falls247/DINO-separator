@@ -69,3 +69,19 @@ test('除外設定 → 学習 → アップロード → 分類 → 保存 → �
   await nav(page).getByRole('link', { name: '履歴' }).click();
   await expect(page.getByText('取り消し済み').first()).toBeVisible();
 });
+
+test('設定：モデルのフォルダを保存でき、不正なパスは入力欄の近くに出る', async ({ page }) => {
+  await page.goto('/settings');
+  const field = page.getByLabel('モデルのフォルダ');
+  await field.fill('missing/model');
+  await page.getByRole('button', { name: '保存', exact: true }).click();
+  await page.getByRole('button', { name: '保存する' }).click();
+  await expect(page.getByTestId('settings-error')).toContainText('見つからない');
+  await field.fill('models/dinov3');
+  await page.getByRole('button', { name: '保存', exact: true }).click();
+  await page.getByRole('button', { name: '保存する' }).click();
+  await expect(page.getByText('設定を保存した')).toBeVisible();
+  await expect(page.getByTestId('settings-error')).toBeHidden();
+  await field.fill('');
+  await expect(page.getByText('未保存の変更あり')).toBeVisible();
+});

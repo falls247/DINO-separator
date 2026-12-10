@@ -57,6 +57,7 @@ class ClassifierSettings(BaseModel):
 
 class ExtractorSettings(BaseModel):
     model_id: str
+    model_path: str | None = None  # 重みのローカルフォルダ（HF 形式）。指定時は model_id より優先し、ネットワークに出ない
     long_side: int = Field(768, ge=64)
     tile_overlap: float = Field(0.2, ge=0, lt=1)
     min_short_side: int = Field(224, ge=1)

@@ -466,6 +466,8 @@ export interface components {
         ExtractorSettings: {
             /** Model Id */
             model_id: string;
+            /** Model Path */
+            model_path?: string | null;
             /**
              * Long Side
              * @default 768

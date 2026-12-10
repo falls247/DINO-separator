@@ -16,6 +16,9 @@ dependencies = [
     "joblib",
 ]
 
+[project.scripts]
+dino-separator = "app.main:run"
+
 [dependency-groups]
 dev = ["pytest", "httpx", "ruff", "mypy"]
 ml = [

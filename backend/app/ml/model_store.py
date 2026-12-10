@@ -57,7 +57,9 @@ class SqliteModelStore:
             artifact_dir=art,
             metrics=metrics,
             thresholds={"tau1": row["tau1"], "tau2": row["tau2"]},
-            signature=FeatureSignature(row["model_id"], row["preprocess_version"]),
+            signature=FeatureSignature(
+                row["model_id"], row["preprocess_version"], row["params"]
+            ),
             feature_dim=row["feature_dim"],
             n_images=row["n_images"],
             created_at=datetime.fromisoformat(row["created_at"]),
@@ -74,7 +76,8 @@ class SqliteModelStore:
         with self._db.transaction() as conn:
             cur = conn.execute(
                 "INSERT INTO models(created_at, model_id, preprocess_version, feature_dim, "
-                "n_images, accuracy, top3_accuracy, tau1, tau2) VALUES (?,?,?,?,?,?,?,?,?)",
+                "n_images, accuracy, top3_accuracy, tau1, tau2, params) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?)",
                 (
                     created.astimezone(UTC).isoformat(),
                     bundle.signature.model_id,
@@ -85,6 +88,7 @@ class SqliteModelStore:
                     bundle.metrics.get("top3_accuracy"),
                     float(bundle.thresholds.get("tau1", 0.0)),
                     float(bundle.thresholds.get("tau2", 0.0)),
+                    bundle.signature.params,
                 ),
             )
             version = int(cur.lastrowid or 0)
@@ -97,6 +101,7 @@ class SqliteModelStore:
                         "created_at": created.astimezone(UTC).isoformat(),
                         "model_id": bundle.signature.model_id,
                         "preprocess_version": bundle.signature.preprocess_version,
+                        "params": bundle.signature.params,
                         "feature_dim": bundle.feature_dim,
                         "n_images": bundle.n_images,
                         "thresholds": bundle.thresholds,
@@ -170,6 +175,11 @@ class SqliteModelStore:
             return False, (
                 "preprocess_version mismatch "
                 f"(trained: {bundle.signature.preprocess_version}, current: {cur.preprocess_version})"
+            )
+        if bundle.signature.params != cur.params:
+            return False, (
+                f"preprocess params mismatch (trained: {bundle.signature.params}, "
+                f"current: {cur.params})"
             )
         for name in (ARTIFACT_FILE, META_FILE):
             if not (bundle.artifact_dir / name).is_file():

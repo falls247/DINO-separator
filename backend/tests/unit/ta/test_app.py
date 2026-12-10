@@ -11,13 +11,13 @@ from app.core.config import ConfigSettings
 from app.core.jobs import SqliteJobRunner
 from app.core.paths import LocalPathGuard
 from app.deps import Container
-from app.main import build_container, create_app
+from app.main import build_fake_container, create_app
 from app.store.db import Database
 
 
 @pytest.fixture
 def container(env: Path, cfg: ConfigSettings) -> Container:
-    c = build_container(env / "fake")
+    c = build_fake_container(env / "fake")
     db = Database(cfg.data_dir / "dino.sqlite3")
     c.settings, c.settings_admin = cfg, cfg
     c.path_guard = LocalPathGuard(cfg)

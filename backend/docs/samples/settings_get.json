@@ -3,8 +3,8 @@
     "paths": {
       "library_root": "D:/dino-separator/library",
       "temp_dir": "D:/dino-separator/temp",
-      "unknown_dest": null,
-      "data_dir": "data"
+      "unknown_dest": "D:/dino-separator/unknown",
+      "data_dir": "D:/dino-separator/data"
     },
     "training": {
       "excluded": []
@@ -34,7 +34,7 @@
       "page_size": 200
     }
   },
-  "config_path": "/tmp/dino-export-v5z9bleo/config.toml",
+  "config_path": "D:/dino-separator/config.toml",
   "warnings": [],
   "requires_reextract": false
 }

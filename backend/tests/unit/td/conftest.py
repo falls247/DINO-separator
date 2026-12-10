@@ -10,7 +10,7 @@ from PIL import Image
 
 from app.deps import Container
 from app.fakes import FakeSettings
-from app.main import build_container, create_app
+from app.main import build_fake_container, create_app
 from app.store.inbox import InboxStore
 from app.store.library import LibraryStore
 from app.store.operations import FileOperations
@@ -69,7 +69,7 @@ class Env:
 
 @pytest.fixture
 def env(tmp_path: Path) -> Env:
-    container = build_container(tmp_path)
+    container = build_fake_container(tmp_path)
     s = container.settings
     assert isinstance(s, FakeSettings)
     s.library_root.mkdir(parents=True)

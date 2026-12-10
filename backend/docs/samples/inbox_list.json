@@ -1,12 +1,12 @@
 {
   "items": [
     {
-      "id": "itm_0001",
-      "filename": "sample1.png",
-      "width": 1200,
-      "height": 1800,
-      "size_bytes": 123456,
-      "status": "predicted",
+      "id": "itm_0211900f034e4429",
+      "filename": "a.png",
+      "width": 32,
+      "height": 24,
+      "size_bytes": 95,
+      "status": "unclassified",
       "hold_reason": null,
       "flags": [],
       "candidates": [
@@ -26,17 +26,17 @@
           "score": 0.04
         }
       ],
-      "model_version": 2,
-      "stale": false,
-      "added_at": "2026-12-10T09:00:00Z"
+      "model_version": 1,
+      "stale": true,
+      "added_at": "2026-12-10T07:39:36.611083Z"
     },
     {
-      "id": "itm_0002",
-      "filename": "sample2.png",
-      "width": 1200,
-      "height": 1800,
-      "size_bytes": 123456,
-      "status": "predicted",
+      "id": "itm_f686fefcf5d8473f",
+      "filename": "in0.png",
+      "width": 32,
+      "height": 24,
+      "size_bytes": 95,
+      "status": "unclassified",
       "hold_reason": null,
       "flags": [],
       "candidates": [
@@ -56,17 +56,17 @@
           "score": 0.04
         }
       ],
-      "model_version": 2,
-      "stale": false,
-      "added_at": "2026-12-10T09:00:00Z"
+      "model_version": 1,
+      "stale": true,
+      "added_at": "2026-12-10T07:39:36.621230Z"
     },
     {
-      "id": "itm_0003",
-      "filename": "sample3.png",
-      "width": 1200,
-      "height": 1800,
-      "size_bytes": 123456,
-      "status": "predicted",
+      "id": "itm_d7148370c55949cd",
+      "filename": "in1.png",
+      "width": 32,
+      "height": 24,
+      "size_bytes": 95,
+      "status": "unclassified",
       "hold_reason": null,
       "flags": [],
       "candidates": [
@@ -86,17 +86,47 @@
           "score": 0.04
         }
       ],
-      "model_version": 2,
-      "stale": false,
-      "added_at": "2026-12-10T09:00:00Z"
+      "model_version": 1,
+      "stale": true,
+      "added_at": "2026-12-10T07:39:36.621402Z"
+    },
+    {
+      "id": "itm_219b950ee58d4cc5",
+      "filename": "in2.png",
+      "width": 32,
+      "height": 24,
+      "size_bytes": 95,
+      "status": "unclassified",
+      "hold_reason": null,
+      "flags": [],
+      "candidates": [
+        {
+          "path": "分類対象A/サブX",
+          "target": "分類対象A",
+          "score": 0.82
+        },
+        {
+          "path": "分類対象A",
+          "target": "分類対象A",
+          "score": 0.11
+        },
+        {
+          "path": "分類対象B/サブY",
+          "target": "分類対象B",
+          "score": 0.04
+        }
+      ],
+      "model_version": 1,
+      "stale": true,
+      "added_at": "2026-12-10T07:39:36.621534Z"
     }
   ],
-  "total": 3,
+  "total": 4,
   "page": 1,
   "page_size": 200,
   "counts": {
-    "unclassified": 0,
-    "predicted": 3,
+    "unclassified": 4,
+    "predicted": 0,
     "held": 0
   }
 }

@@ -3,7 +3,7 @@
     "path": "",
     "name": "",
     "direct_count": 0,
-    "total_count": 9,
+    "total_count": 6,
     "excluded": false,
     "excluded_by_parent": false,
     "is_unknown_dest": false,
@@ -12,57 +12,48 @@
       {
         "path": "分類対象A",
         "name": "分類対象A",
-        "direct_count": 3,
-        "total_count": 6,
+        "direct_count": 2,
+        "total_count": 2,
         "excluded": false,
         "excluded_by_parent": false,
         "is_unknown_dest": false,
-        "warnings": [],
-        "children": [
-          {
-            "path": "分類対象A/サブX",
-            "name": "サブX",
-            "direct_count": 3,
-            "total_count": 3,
-            "excluded": false,
-            "excluded_by_parent": false,
-            "is_unknown_dest": false,
-            "warnings": [
-              "FEW_IMAGES"
-            ],
-            "children": []
-          }
-        ]
+        "warnings": [
+          "FEW_IMAGES"
+        ],
+        "children": []
       },
       {
         "path": "分類対象B",
         "name": "分類対象B",
-        "direct_count": 0,
-        "total_count": 3,
+        "direct_count": 2,
+        "total_count": 2,
         "excluded": false,
         "excluded_by_parent": false,
         "is_unknown_dest": false,
-        "warnings": [],
-        "children": [
-          {
-            "path": "分類対象B/サブY",
-            "name": "サブY",
-            "direct_count": 3,
-            "total_count": 3,
-            "excluded": false,
-            "excluded_by_parent": false,
-            "is_unknown_dest": false,
-            "warnings": [],
-            "children": []
-          }
-        ]
+        "warnings": [
+          "FEW_IMAGES"
+        ],
+        "children": []
+      },
+      {
+        "path": "分類対象C",
+        "name": "分類対象C",
+        "direct_count": 2,
+        "total_count": 2,
+        "excluded": false,
+        "excluded_by_parent": false,
+        "is_unknown_dest": false,
+        "warnings": [
+          "FEW_IMAGES"
+        ],
+        "children": []
       }
     ]
   },
   "summary": {
-    "n_targets": 2,
+    "n_targets": 3,
     "n_destinations": 3,
-    "n_images": 9
+    "n_images": 6
   },
   "unreadable": []
 }

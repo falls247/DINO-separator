@@ -32,7 +32,7 @@
 
 - バックエンドはトラック単位でファイルと DB テーブルを排他的に所有する（`SOW-backend/00-overview.md` 5節）。トラック間は `app/contracts/interfaces.py` の Protocol だけでつながる
 - 依存の向き：`api/*` → `deps.py`（Container）→ `contracts` ←（実装）`core`・`ml`・`store`・`pipeline`。実装モジュール同士は直接 import しない
-- 実装の差し替え点は `app/main.py` の `build_container()` だけ。T0 時点はすべて `app/fakes/` のフェイク
+- 実装の差し替え点は `app/main.py` だけ。`build_container(config_path)` が実物、`build_fake_container(base)` がテスト・サンプル生成用のフェイク構成
 
 ## 3. ファイルマップ
 
@@ -42,7 +42,7 @@
 | `backend/app/deps.py` | `Container` と FastAPI 用の取得関数 | T0 |
 | `backend/app/fakes/` | 全インターフェースのフェイク | T0 |
 | `backend/app/store/db.py` | SQLite 接続、トランザクション、マイグレーション | T0 |
-| `backend/app/main.py` | `create_app()`、`build_container()`、エラーハンドラー、lifespan（マイグレーション）、開発時 CORS、`frontend/dist` の静的配信、`run()` | TA（配線は TE） |
+| `backend/app/main.py` | `create_app()`、`build_container()`（実物）、`build_fake_container()`（フェイク）、エラーハンドラー、lifespan（マイグレーション）、開発時 CORS、`frontend/dist` の静的配信、`run()` | TA（配線は TE） |
 | `backend/app/core/config.py` | `ConfigSettings`（Settings と SettingsAdmin を兼ねる）、`resolve_config_path()` | TA |
 | `backend/app/core/paths.py` | `LocalPathGuard` | TA |
 | `backend/app/core/jobs.py` | `SqliteJobRunner`（jobs テーブル、ワーカースレッド1本） | TA |
@@ -60,6 +60,11 @@
 | `backend/app/store/inbox.py` | `InboxStore`（InboxIndex 実装）。temp の同期、アップロード、一覧 | TD |
 | `backend/app/store/operations.py` | 保存・該当なし保存・保留・取り消し、操作ログ | TD |
 | `backend/app/store/thumbs.py` | サムネイル（`data_dir/thumbs/<sha[:2]>/<sha>.v1.webp`） | TD |
+| `backend/app/pipeline/jobs.py` | `make_train_job`、`make_classify_job`、`usable_model`、`build_train_summary` | TE |
+| `backend/app/pipeline/predictions.py` | `SqlitePredictionStore`（PredictionReader と PredictionWriter を兼ねる。predictions テーブル） | TE |
+| `backend/app/pipeline/fake_extractor.py` | `ColorExtractor`（GPU なし確認用の numpy 抽出器、model_id `fake:color`）、`FakeModelIdSettings` | TE |
+| `backend/tests/integration/` | GPU なしの通しテスト | TE |
+| `backend/docs/setup.md`、`README.md` | セットアップ手順書、リポジトリの概要 | TE |
 | `backend/app/api/*.py` | ルーター。ファイルの所有は `00-overview.md` 6節 | 各トラック |
 | `backend/app/export_openapi.py` | `openapi.json` と `docs/samples/` の生成 | T0 |
 | `backend/migrations/` | `NNN_<トラック>_<名前>.sql`。番号帯は T0a 8節 | 各トラック |
@@ -67,7 +72,29 @@
 
 ## 4. 処理の流れ
 
-（TA〜TE の実装後に記載する）
+**学習**
+1. `POST /api/train`（`api.train.start_train`）が `pipeline.jobs.make_train_job` のジョブを `JobRunner.submit("train")` に渡す
+2. ジョブ：`LibraryIndex.training_samples()`（毎回再走査）→ `FeatureStore.get_or_compute`（phase=extract）→ 特徴を取れた画像だけで `Trainer.fit`（fit・evaluate）
+3. `ModelStore.save` → `activate(新しい版)` → `PredictionWriter.invalidate_all()`。この順序は固定
+4. result は `{model_version, n_images, n_failed, failures[≤100]}`。failures の path は正解ルートからの相対パス
+- 学習前の要約は `GET /api/train/summary`（`build_train_summary`）。`n_new_since_last` は前回の枚数との差による近似
+
+**分類**
+1. `POST /api/classify`（`start_classify`）は `usable_model()` で使用中の版を確かめ、ない・`is_usable` が偽なら 409 `MODEL_NOT_READY`（ジョブを投入しない）
+2. ジョブ：版の取り直し → `PredictionWriter.prune(InboxIndex.active_item_ids())` → `InboxIndex.pending(item_ids)` → 64 枚ごとに `get_or_compute` → `Predictor.predict` → `PredictionWriter.put` → `InboxIndex.mark_predicted`（phase は extract・predict）。途中で失敗しても済んだぶんは残る
+3. result は `{n_classified, n_failed, failures}`
+
+**保存と取り消し**
+1. `POST /api/items/actions`（TD）が `move_without_overwrite` で移動し、`operations` に記録する。受信箱の行は moved になる
+2. `POST /api/operations/{id}/undo` が temp へ戻し、同じ `item_id` を復元する。`PredictionReader.get_many` に結果があれば元の状態、なければ unclassified
+3. 保存した画像は、次の学習の `training_samples()` に入る
+
+**分類結果の無効化**
+- 学習後と版の切り替え（`POST /api/models/{v}/activate` で使用中が変わったとき）に `invalidate_all()` が走る。受信箱にない項目の結果を消し、残りを `stale=1` にし、`InboxIndex.reset_predictions()` で predicted・held(auto) を unclassified に戻す
+
+**配線**
+- `build_container(config_path)`：`ConfigSettings` → `Database`＋migrate → `LocalPathGuard` → `SqliteJobRunner` → `CachedFeatureStore` → `SklearnTrainer`・`SqliteModelStore(feature_store.signature)`・`SklearnPredictor` → `LibraryStore`・`InboxStore` → `SqlitePredictionStore`
+- `DINO_SEPARATOR_FAKE_FEATURES=1` のときは、`FakeModelIdSettings` で包んだ設定と `ColorExtractor` を `CachedFeatureStore` に注入する（GPU なしで分類が意味を持つ）
 
 ## 5. スレッド規約
 
@@ -84,6 +111,8 @@
 |---|---|---|
 | 外部 API の形を変える | `contracts/api_models.py` → 該当 `api/*.py` → `uv run python -m app.export_openapi` → フロントの型再生成 | フロント担当と合意が必要。`tests/unit/t0` がサンプルの存在を確認する |
 | インターフェースを変える | `contracts/interfaces.py` → `fakes/` → 実装トラック → T0a 4節 | フェイクと実装を同じコミットで直す |
+| 前処理パラメータなど、特徴の署名に関わる設定を足す | `contracts/types.py` の `FeatureSignature` → `ml/features.py` の `signature()`・キャッシュ鍵 → `ml/model_store.py` の保存と `is_usable` | `tests/integration` の「設定変更で使用不可」を確認 |
+| 実装を差し替える | `main.build_container()`（実物）と、必要なら `build_fake_container()` | ルーターが要求ごとに組み立てるサービス（TD）と、Container の実体が同じ DB を見ること |
 | テーブルを足す | 自トラックの番号帯で `migrations/NNN_<トラック>_*.sql` を追加 | 適用済みのファイルは書き換えない |
 
 ## 7. テスト対応表
@@ -101,6 +130,7 @@
 | `tests/unit/td/test_library.py` | 走査（多階層・壊れた画像・隠しファイル・日本語名）、除外の継承、該当なし保存先の除外、保存した画像が次の学習用サンプルに入る |
 | `tests/unit/td/test_inbox_images.py` | アップロード（連番・形式不一致・上限超過）、一覧の絞り込み、サムネイル |
 | `tests/unit/tc/test_tc.py` | 合成データでの正解率、サブフォルダが独立した候補になる、少数クラスの k 近傍法、unknown・mixed、再現性、版管理 |
+| `tests/integration/test_pipeline_e2e.py` | 除外 → 学習 → アップロード → 分類 → 保存 → 再学習、キャッシュの再利用、stale と再分類、版の切り替え、取り消し後の再分類、設定変更で使用不可、MODEL_NOT_READY、応答の型 |
 | `tests/unit/ta/test_app.py` | SSE の途中接続と終了、エラー形式、静的配信 |
 
 ## 8. 落とし穴
@@ -143,11 +173,18 @@
 - `ModelStore.current()` は使用不可になった版も返す。使う側は `is_usable` で確かめる。版番号は再利用しない。古い版は直近 5 件を残し、使用中の版は消さない
 - `fit` の一時フォルダ（`data_dir/models/_tmp/`）は save しなければ残る（掃除は未実装）
 
+- 特徴キャッシュと分類器の署名は `params`（長辺・重なり・短辺下限）まで含む。長辺上限などを変えると既存の版は使用不可になり、分類は MODEL_NOT_READY になる（再学習が必要）
+- `invalidate_all` は「受信箱にない項目の結果を消す → 残りを stale → reset_predictions」の順。保存 → 再学習 → 取り消しのあと再分類の対象に戻すために必要
+- `SqlitePredictionStore.get_many` は結果のある項目だけ返す。TD の取り消しは「結果なし＝unclassified に戻す」と解釈するので、全 ID に値を返す実装に変えない
+- `DINO_SEPARATOR_FAKE_FEATURES=1` の特徴・分類器は `model_id=fake:color` で区別されるが、同じ `data_dir` を共有する
+- このマシンは CUDA が使えるため、`uv run pytest` を `-m "not gpu"` なしで実行すると GPU テストが走る（重みのダウンロードを伴う）
+
 ## 9. 調べ方
 
 - 節の位置：`rg -n "^##" dev/docs/codebase_overview.md`
-- バックエンドの検査：`cd backend && uv run ruff check . && uv run mypy app && uv run pytest`
-- 起動（フェイク構成）：`cd backend && uv run uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8765`
+- バックエンドの検査：`cd backend && uv run ruff check . && uv run mypy app && uv run pytest -m "not gpu"`
+- 起動：`cd backend && uv run dino-separator`（config.toml は `DINO_SEPARATOR_CONFIG` か起動フォルダ直下）。GPU なしの確認は `DINO_SEPARATOR_FAKE_FEATURES=1` を付ける
+- `openapi.json` とサンプルの再生成：`cd backend && uv run python -m app.export_openapi`（一時フォルダ内で完結する）
 
 ## 10. 更新ルール
 

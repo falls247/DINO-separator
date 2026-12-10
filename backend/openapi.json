@@ -485,6 +485,7 @@
               "anyOf": [
                 {
                   "type": "integer",
+                  "maximum": 5000,
                   "minimum": 1
                 },
                 {
@@ -647,6 +648,7 @@
             "required": false,
             "schema": {
               "type": "integer",
+              "maximum": 500,
               "minimum": 1,
               "default": 50,
               "title": "Page Size"
@@ -739,9 +741,10 @@
         ],
         "responses": {
           "200": {
-            "description": "PNG（T0 はダミー画像）",
+            "description": "画像",
             "content": {
-              "image/png": {}
+              "image/webp": {},
+              "image/*": {}
             }
           },
           "422": {
@@ -777,9 +780,10 @@
         ],
         "responses": {
           "200": {
-            "description": "PNG（T0 はダミー画像）",
+            "description": "画像",
             "content": {
-              "image/png": {}
+              "image/webp": {},
+              "image/*": {}
             }
           },
           "422": {

@@ -51,6 +51,7 @@ class Candidate:
 class FeatureSignature:
     model_id: str
     preprocess_version: int
+    params: str = ""  # 前処理パラメータ（長辺・重なり・短辺下限）。変わると特徴も分類器も使えない
 
 
 @dataclass(frozen=True)

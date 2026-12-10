@@ -6,13 +6,13 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.export_openapi import SAMPLES_DIR, collect_samples
-from app.main import build_container, create_app
+from app.main import build_fake_container, create_app
 from app.store.db import Database
 
 
 @pytest.fixture
 def client(tmp_path: Path) -> TestClient:
-    return TestClient(create_app(build_container(tmp_path)))
+    return TestClient(create_app(build_fake_container(tmp_path)))
 
 
 def test_all_apis_return_sample_responses(client: TestClient) -> None:

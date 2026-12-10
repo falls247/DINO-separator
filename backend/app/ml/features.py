@@ -61,7 +61,9 @@ class CachedFeatureStore:
 
     # --- FeatureStore ---
     def signature(self) -> FeatureSignature:
-        return FeatureSignature(self._settings.model_id, PREPROCESS_VERSION)
+        return FeatureSignature(
+            self._settings.model_id, PREPROCESS_VERSION, _params(self._settings)
+        )
 
     def has(self, sha256: str) -> bool:
         return self._lookup(sha256) is not None

@@ -1,4 +1,4 @@
-"""アプリの組み立て。T0 時点はすべてフェイク。TA が起動処理・エラー処理を、TE が実物への配線を置き換える。"""
+"""アプリの組み立て。build_container() が実物の配線、build_fake_container() がテスト・サンプル生成用のフェイク配線。"""
 
 from __future__ import annotations
 
@@ -28,8 +28,11 @@ from app.api import (
     unique_id,
 )
 from app.contracts.errors import AppError
+from app.core.config import ConfigSettings, resolve_config_path
 from app.core.errors import ConfigError
+from app.core.jobs import SqliteJobRunner
 from app.core.logging import setup_logging
+from app.core.paths import LocalPathGuard
 from app.deps import Container
 from app.fakes import (
     FakeFeatureStore,
@@ -45,17 +48,61 @@ from app.fakes import (
     InlineJobRunner,
 )
 from app.fakes.ml import sample_bundle
+from app.ml.features import CachedFeatureStore
+from app.ml.model_store import SqliteModelStore
+from app.ml.predictor import SklearnPredictor
+from app.ml.trainer import SklearnTrainer
+from app.pipeline.fake_extractor import ColorExtractor, FakeModelIdSettings
+from app.pipeline.predictions import SqlitePredictionStore
 from app.store.db import Database
+from app.store.inbox import InboxStore
+from app.store.library import LibraryStore
 
 logger = logging.getLogger("dino.main")
 
+ENV_FAKE_FEATURES = "DINO_SEPARATOR_FAKE_FEATURES"
 DEFAULT_PORT = 8765
 DEV_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"]
 DEFAULT_STATIC_DIR = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 
 
-def build_container(base: Path | None = None) -> Container:
-    """実装の差し替えはここ1か所だけで行う（T0 時点はすべてフェイク）。
+def build_container(config_path: Path | None = None) -> Container:
+    """実物の配線。実装の差し替えはここ1か所だけで行う。
+
+    config_path 省略時は resolve_config_path()（DINO_SEPARATOR_CONFIG または ./config.toml）。
+    設定が不正なら ConfigError。DINO_SEPARATOR_FAKE_FEATURES=1 なら特徴抽出だけ軽い抽出器にする
+    （model_id は "fake:color"。実モデルのキャッシュ・分類器とは混ざらない）。
+    """
+    cfg = ConfigSettings(config_path or resolve_config_path(), check_interval=1.0)
+    db = Database(cfg.data_dir / "dino.sqlite3")
+    db.migrate()
+    path_guard = LocalPathGuard(cfg)
+    if os.environ.get(ENV_FAKE_FEATURES) == "1":
+        features = CachedFeatureStore(FakeModelIdSettings(cfg), db, extractor=ColorExtractor())
+        logger.warning("%s=1: using the light color extractor instead of DINOv3", ENV_FAKE_FEATURES)
+    else:
+        features = CachedFeatureStore(cfg, db)
+    inbox_index = InboxStore(db, cfg, path_guard)  # TD のルーターは要求ごとに作る。同じ DB を共有する
+    predictions = SqlitePredictionStore(db, inbox_index)
+    return Container(
+        settings=cfg,
+        settings_admin=cfg,
+        path_guard=path_guard,
+        job_runner=SqliteJobRunner(db),
+        feature_store=features,
+        trainer=SklearnTrainer(cfg),
+        model_store=SqliteModelStore(cfg, db, features.signature),
+        predictor=SklearnPredictor(cfg),
+        library_index=LibraryStore(db, cfg, path_guard),
+        inbox_index=inbox_index,
+        prediction_reader=predictions,
+        prediction_writer=predictions,
+        db=db,
+    )
+
+
+def build_fake_container(base: Path | None = None) -> Container:
+    """全部フェイクの配線（テスト・サンプル生成用）。
 
     base はフェイクの作業フォルダ（省略時は一時フォルダ）。
     """

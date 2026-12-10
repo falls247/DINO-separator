@@ -1,9 +1,11 @@
-"""ジョブ API（所有 TA）。T0 時点は JobRunner の記録を返す。SSE は現在の状態を1件送って閉じる。"""
+"""ジョブ API（所有 TA）。SSE は接続時に1件、以降は変化時に最短 200ms 間隔で送り、終了状態で閉じる。"""
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 
+import anyio.to_thread
 from fastapi import APIRouter, Depends
 from sse_starlette.sse import EventSourceResponse
 
@@ -33,6 +35,10 @@ def job_to_response(job: JobInfo) -> JobResponse:
     )
 
 
+SSE_INTERVAL_SEC = 0.2
+_TERMINAL = ("succeeded", "failed")
+
+
 def _get_job(runner: JobRunner, job_id: str) -> JobInfo:
     job = runner.get(job_id)
     if job is None:
@@ -55,12 +61,22 @@ def read_job(job_id: str, runner: JobRunner = Depends(get_job_runner)) -> JobRes
         }
     },
 )
-def stream_job_events(
+async def stream_job_events(
     job_id: str, runner: JobRunner = Depends(get_job_runner)
 ) -> EventSourceResponse:
-    job = _get_job(runner, job_id)
+    job = await anyio.to_thread.run_sync(_get_job, runner, job_id)
 
     async def events() -> AsyncIterator[dict[str, str]]:
-        yield {"event": "job", "data": job_to_response(job).model_dump_json()}
+        current: JobInfo | None = job
+        last = ""
+        while current is not None:
+            data = job_to_response(current).model_dump_json()
+            if data != last:
+                last = data
+                yield {"event": "job", "data": data}
+            if current.state in _TERMINAL:
+                return
+            await asyncio.sleep(SSE_INTERVAL_SEC)
+            current = await anyio.to_thread.run_sync(runner.get, job_id)
 
     return EventSourceResponse(events())

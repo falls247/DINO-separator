@@ -1,0 +1,116 @@
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+
+from app.contracts.errors import AppError
+from app.core.config import ConfigSettings, resolve_config_path
+from app.core.errors import ConfigError
+
+
+def test_default_file_created_and_relative_paths(env: Path, cfg: ConfigSettings) -> None:
+    text = (env / "config.toml").read_text(encoding="utf-8")
+    assert "# 設定ファイル" in text or "設定ファイル" in text
+    assert cfg.library_root == env / "library"
+    assert cfg.data_dir == env / "data"
+    assert cfg.unknown_dest is None and cfg.tau1 is None
+    assert cfg.snapshot().warnings == []
+
+
+def test_config_path_from_env(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DINO_SEPARATOR_CONFIG", str(env / "x.toml"))
+    assert resolve_config_path() == env / "x.toml"
+    monkeypatch.delenv("DINO_SEPARATOR_CONFIG")
+    assert resolve_config_path(env) == env / "config.toml"
+
+
+def test_update_keeps_comments_backup_and_persists(env: Path, cfg: ConfigSettings) -> None:
+    path = env / "config.toml"
+    path.write_text(path.read_text(encoding="utf-8") + "\n# my note\n", encoding="utf-8")
+    body = cfg.snapshot().settings.model_copy(deep=True)
+    body.classifier.top_k = 5
+    body.classifier.tau1 = 0.4
+    body.extractor.long_side = 512
+    before = path.read_text(encoding="utf-8")
+    res = cfg.update(body)
+    assert res.requires_reextract is True
+    text = path.read_text(encoding="utf-8")
+    assert "# my note" in text and "# 候補数" in text and "tau1 = 0.4" in text
+    assert (env / "config.toml.bak").read_text(encoding="utf-8") == before
+    assert ConfigSettings(path).top_k == 5
+    body.classifier.tau1 = None  # None はキーを消す
+    cfg.update(body)
+    assert "tau1 = 0.4" not in path.read_text(encoding="utf-8")
+    cfg.set_excluded_paths(["A", "B/C"])
+    assert ConfigSettings(path).excluded_paths() == ["A", "B/C"]
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda b, e: setattr(b.paths, "library_root", str(e / "nope")),
+        lambda b, e: setattr(b.paths, "temp_dir", str(e / "library" / "sub")),
+        lambda b, e: setattr(b.paths, "unknown_dest", str(e / "temp")),
+        lambda b, e: setattr(b.classifier, "tau1", 1.5),
+        lambda b, e: setattr(b.training, "excluded", ["../x"]),
+    ],
+)
+def test_update_rejects_invalid(env: Path, cfg: ConfigSettings, mutate) -> None:  # type: ignore[no-untyped-def]
+    (env / "library" / "sub").mkdir()
+    body = cfg.snapshot().settings.model_copy(deep=True)
+    mutate(body, env)
+    with pytest.raises(AppError) as ei:
+        cfg.update(body)
+    assert ei.value.code == "INVALID_SETTINGS"
+
+
+def test_hand_edit_reload_and_invalid_keeps_last_value(env: Path, cfg: ConfigSettings) -> None:
+    path = env / "config.toml"
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text.replace("top_k = 3", "top_k = 7"), encoding="utf-8")
+    assert cfg.top_k == 7
+    path.write_text(text.replace("top_k = 3", "top_k = 0"), encoding="utf-8")
+    assert cfg.top_k == 7  # 直前の有効値
+    warnings = cfg.snapshot().warnings
+    assert warnings and "top_k" in warnings[0]
+    path.write_text(text.replace("top_k = 3", "top_k = 4"), encoding="utf-8")
+    assert cfg.top_k == 4 and cfg.snapshot().warnings == []
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "expect"),
+    [("top_k = 3", "top_k = 0", "top_k"), ("[ui]", "[ui", "TOML syntax")],
+)
+def test_invalid_at_startup_raises_with_location(
+    env: Path, old: str, new: str, expect: str
+) -> None:
+    ConfigSettings(env / "config.toml")
+    path = env / "config.toml"
+    path.write_text(path.read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
+    with pytest.raises(ConfigError, match=expect):
+        ConfigSettings(path)
+
+
+def test_missing_roots_only_warn_at_startup(tmp_path: Path) -> None:
+    c = ConfigSettings(tmp_path / "config.toml")
+    assert len(c.snapshot().warnings) == 2
+
+
+def test_crash_during_write_keeps_original(
+    env: Path, cfg: ConfigSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = env / "config.toml"
+    before = path.read_bytes()
+
+    def boom(*_: object) -> None:
+        raise OSError("disk")
+
+    monkeypatch.setattr(os, "replace", boom)
+    body = cfg.snapshot().settings.model_copy(deep=True)
+    body.classifier.top_k = 9
+    with pytest.raises(OSError):
+        cfg.update(body)
+    assert path.read_bytes() == before
+    assert not (env / "config.toml.tmp").exists()

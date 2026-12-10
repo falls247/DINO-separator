@@ -1,4 +1,4 @@
-"""設定 API（所有 TA）。T0 時点は SettingsAdmin（フェイク）に委ねるだけ。"""
+"""設定 API（所有 TA）。検証・保存は SettingsAdmin（ConfigSettings）に委ねる。"""
 
 from __future__ import annotations
 

@@ -42,7 +42,11 @@
 | `backend/app/deps.py` | `Container` と FastAPI 用の取得関数 | T0 |
 | `backend/app/fakes/` | 全インターフェースのフェイク | T0 |
 | `backend/app/store/db.py` | SQLite 接続、トランザクション、マイグレーション | T0 |
-| `backend/app/main.py` | `create_app()`、`build_container()`、エラーハンドラー | TA（配線は TE） |
+| `backend/app/main.py` | `create_app()`、`build_container()`、エラーハンドラー、lifespan（マイグレーション）、開発時 CORS、`frontend/dist` の静的配信、`run()` | TA（配線は TE） |
+| `backend/app/core/config.py` | `ConfigSettings`（Settings と SettingsAdmin を兼ねる）、`resolve_config_path()` | TA |
+| `backend/app/core/paths.py` | `LocalPathGuard` | TA |
+| `backend/app/core/jobs.py` | `SqliteJobRunner`（jobs テーブル、ワーカースレッド1本） | TA |
+| `backend/app/core/logging.py`、`errors.py` | ログ設定（`data_dir/logs`）、`ConfigError` | TA |
 | `backend/app/api/*.py` | ルーター。ファイルの所有は `00-overview.md` 6節 | 各トラック |
 | `backend/app/export_openapi.py` | `openapi.json` と `docs/samples/` の生成 | T0 |
 | `backend/migrations/` | `NNN_<トラック>_<名前>.sql`。番号帯は T0a 8節 | 各トラック |
@@ -57,6 +61,9 @@
 - API の関数は同期 `def`（FastAPI のスレッドプールで動く）
 - DB 接続は操作ごとに開く（`Database` が `check_same_thread=False`、WAL、`foreign_keys=ON` で開く）。接続をスレッド間で共有しない
 - `Database.transaction()` は `BEGIN IMMEDIATE`
+- ジョブは kind を問わず `SqliteJobRunner` のワーカースレッド1本で直列に実行する（GPU を同時に使わないため）。`submit` は同じ kind が queued・running なら既存 ID を返す。進捗はメモリが正で、DB へは 1 秒に 1 回だけ書く。生成時に queued・running の行を failed（JOB_FAILED）にする
+- ジョブ関数は `ProgressFn` を呼ぶだけでよい。`AppError` はそのコード、他の例外は JOB_FAILED としてジョブに記録される
+- SSE（`GET /api/jobs/{id}/events`）だけは `async def`。`runner.get` をスレッド経由で 200ms 間隔に読み、終了状態を送って閉じる。SSE のルートで同期 DB を直接呼ばない
 
 ## 6. 改修レシピ
 
@@ -71,6 +78,10 @@
 | テスト | 守るもの |
 |---|---|
 | `tests/unit/t0/test_contracts_smoke.py` | フェイク構成で全 API が応答する、エラー形式 `{code, message}`、マイグレーションの順序と冪等性 |
+| `tests/unit/ta/test_config.py` | config.toml のコメント保持、手編集の反映、不正時の起動停止、.bak、PUT の検証 |
+| `tests/unit/ta/test_paths.py` | `..`・絶対パス・Windows 形式・シンボリックリンクによる脱出の拒否、フォルダ名の検証 |
+| `tests/unit/ta/test_jobs.py` | 直列実行、失敗の記録、再起動時の後始末、重複投入 |
+| `tests/unit/ta/test_app.py` | SSE の途中接続と終了、エラー形式、静的配信 |
 
 ## 8. 落とし穴
 
@@ -80,6 +91,13 @@
 - `docs/samples/` は手書きではなく `collect_samples()` が実際の応答から作る。API を変えたら再生成する
 - `FakePredictionStore` は Reader と Writer を兼ねる。同じ実体を Container の両方に入れる
 - `PUT /api/settings` の本文は `SettingsBody`（`settings` で包まない）。応答は `{settings, config_path, warnings, requires_reextract}`
+
+- `config.toml` を読み書きするのは `ConfigSettings` だけ。他トラックは `Settings` のプロパティを都度参照し、値を保持しない（手での編集の反映が遅れるため）
+- 稼働中の不正な手編集は直前の有効値を使い続け、`GET /api/settings` の warnings に出す。起動時の不正は `ConfigError` で止める。ただし正解ルート・temp の不在は止めずに warnings に出す（初回起動で UI から設定できるようにするため）
+- 設定 API の `paths` は config.toml の文字列そのまま（`./data` など）。`Settings` のプロパティは config.toml のあるフォルダ基準の絶対パス
+- テストで `ConfigSettings` を使うときは `check_interval=0` にする（既定は stat を 1 秒間隔に間引くため、直後の手編集が見えない）
+- `LocalPathGuard` は Linux 上でも Windows 形式（`C:\`、`\\server`、バックスラッシュ）と `..` を含む成分を拒否し、resolve 後に root 配下かを確かめる。`FakePathGuard` はフォルダ名を strip して返すが、実物は前後の空白を INVALID_NAME で拒否する
+- 静的配信は `frontend/dist/index.html` があるときだけ有効。`/api/*` の未知のパスは JSON の NOT_FOUND を返す
 
 ## 9. 調べ方
 

@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+import logging
+import os
+import sys
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api import (
@@ -22,6 +28,8 @@ from app.api import (
     unique_id,
 )
 from app.contracts.errors import AppError
+from app.core.errors import ConfigError
+from app.core.logging import setup_logging
 from app.deps import Container
 from app.fakes import (
     FakeFeatureStore,
@@ -38,6 +46,12 @@ from app.fakes import (
 )
 from app.fakes.ml import sample_bundle
 from app.store.db import Database
+
+logger = logging.getLogger("dino.main")
+
+DEFAULT_PORT = 8765
+DEV_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"]
+DEFAULT_STATIC_DIR = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 
 
 def build_container(base: Path | None = None) -> Container:
@@ -91,14 +105,73 @@ def _install_error_handlers(app: FastAPI) -> None:
         return _error(exc.status_code, "INTERNAL", str(exc.detail))
 
     @app.exception_handler(Exception)
-    async def _unexpected(_: Request, exc: Exception) -> JSONResponse:
+    async def _unexpected(request: Request, exc: Exception) -> JSONResponse:
+        logger.error(
+            "unhandled exception: %s %s", request.method, request.url.path, exc_info=exc
+        )
         return _error(500, "INTERNAL", "internal server error")
 
 
-def create_app(container: Container | None = None) -> FastAPI:
-    app = FastAPI(title="DINO-separator", version="0.1.0", generate_unique_id_function=unique_id)
+def _install_static(app: FastAPI, static_dir: Path) -> None:
+    """ビルド済みフロントを / で配信する。/api は対象外、未知のパスは SPA のため index.html。"""
+    root = static_dir.resolve()
+    index = root / "index.html"
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    def _spa(full_path: str) -> FileResponse:
+        if full_path == "api" or full_path.startswith("api/"):
+            raise AppError("NOT_FOUND", "not found")
+        candidate = (root / full_path).resolve()
+        if full_path and candidate.is_file() and candidate.is_relative_to(root):
+            return FileResponse(candidate)
+        return FileResponse(index)
+
+
+def create_app(container: Container | None = None, static_dir: Path | None = None) -> FastAPI:
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        c: Container = app.state.container
+        c.db.migrate()
+        yield
+        close = getattr(c.job_runner, "close", None)
+        if callable(close):
+            close()
+
+    app = FastAPI(
+        title="DINO-separator",
+        version="0.1.0",
+        generate_unique_id_function=unique_id,
+        lifespan=lifespan,
+    )
     app.state.container = container if container is not None else build_container()
     _install_error_handlers(app)
+    if os.environ.get("DINO_SEPARATOR_DEV") == "1":
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=DEV_ORIGINS,
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
     for module in (settings, jobs, models, library, inbox, items, images, train, classify):
         app.include_router(module.router)
+    dist = static_dir if static_dir is not None else DEFAULT_STATIC_DIR
+    if (dist / "index.html").is_file():
+        _install_static(app, dist)
     return app
+
+
+def run() -> None:
+    """`uv run dino-separator` の入口。127.0.0.1 固定、ポートは DINO_SEPARATOR_PORT（既定 8765）。"""
+    import uvicorn
+
+    try:
+        port = int(os.environ.get("DINO_SEPARATOR_PORT", DEFAULT_PORT))
+    except ValueError:
+        sys.exit("DINO_SEPARATOR_PORT must be an integer")
+    try:
+        container = build_container()
+    except ConfigError as e:
+        sys.exit(f"config error: {e}")
+    setup_logging(container.settings.data_dir / "logs")
+    app = create_app(container)
+    uvicorn.run(app, host="127.0.0.1", port=port)

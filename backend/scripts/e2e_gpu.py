@@ -38,9 +38,9 @@ make(temp / "red.png", (215, 45, 35), (700, 500))
 make(temp / "blue.png", (45, 55, 225), (500, 800))
 make(temp / "purple.png", (150, 40, 200), (600, 600))
 
-from app.main import build_container, create_app  # noqa: E402
-
 import torch  # noqa: E402
+
+from app.main import build_container, create_app  # noqa: E402
 
 client = TestClient(create_app(build_container(base / "config.toml")))
 

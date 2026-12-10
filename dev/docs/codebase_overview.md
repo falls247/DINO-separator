@@ -75,6 +75,7 @@
 | `frontend/src/hooks/useJob.ts` | ジョブ進捗の購読（SSE、切断時はポーリング） | frontend |
 | `frontend/src/mocks/` | `state.ts`（モックの状態とロジック。MSW に依存しない）、`handlers.ts`（MSW の薄い層） | frontend |
 | `frontend/e2e/` | Playwright（モック使用）の通しテスト | frontend |
+| `frontend/e2e-real/`、`playwright.real.config.ts`、`scripts/e2e-real.mjs`、`scripts/make-test-data.mjs` | 実バックエンドでの E2E（テストデータ生成、バックエンドと Vite の起動・停止、再起動後の永続化と静的配信の確認） | frontend |
 
 ## 4. 処理の流れ
 
@@ -141,6 +142,8 @@
 | `tests/integration/test_pipeline_e2e.py` | 除外 → 学習 → アップロード → 分類 → 保存 → 再学習、キャッシュの再利用、stale と再分類、版の切り替え、取り消し後の再分類、設定変更で使用不可、MODEL_NOT_READY、応答の型 |
 | `frontend/src/**/*.test.ts(x)` | ツリーのチェック連動、選択状態、キー割り当て、グリッド移動、保留率の目安 |
 | `frontend/e2e/flow.spec.ts` | 除外設定 → 学習 → アップロード → 分類 → 保存 → 取り消し（モック） |
+| `frontend/e2e-real/flow.spec.ts` | 実バックエンドで、上の流れに加えて該当なし保存と取り消し、ファイルが実際に移動・復元されること |
+| `frontend/e2e-real/persist.spec.ts` | バックエンドの再起動後も配色・除外・該当なし保存先が config.toml に残り、`/` の静的配信で画面に反映される |
 | `tests/unit/ta/test_app.py` | SSE の途中接続と終了、エラー形式、静的配信 |
 
 ## 8. 落とし穴
@@ -195,13 +198,15 @@
 - モックは `VITE_USE_MOCK=1` のときだけ動的 import され、本番ビルドには入らない（`public/mockServiceWorker.js` だけは dist に入るが、モック無効時は動かない）。モックの状態はページの再読み込みで初期化される
 - ルートの `.gitignore` に `data/` があるため、フロントに `data` という名前のフォルダを作らない
 - TypeScript は typescript-eslint の対応に合わせて `~5.9` に固定している
+- 実バックエンドの E2E（`npm run test:e2e:real`）は `dist` を自動で再ビルドしない。フロントを直したら先に `npm run build` を実行する（2回目の起動で `/` の静的配信を確かめるため）。バックエンドは `DINO_SEPARATOR_FAKE_FEATURES=1` で起動し、GPU を使わない。一時データは scratch に作り、削除しない（置き場所は `E2E_SCRATCH_BASE`）
+- Vite のプロキシ先は `VITE_API_TARGET`（既定 `http://127.0.0.1:8765`）
 
 ## 9. 調べ方
 
 - 節の位置：`rg -n "^##" dev/docs/codebase_overview.md`
 - バックエンドの検査：`cd backend && uv run ruff check . && uv run mypy app && uv run pytest -m "not gpu"`
 - 起動：`cd backend && uv run dino-separator`（config.toml は `DINO_SEPARATOR_CONFIG` か起動フォルダ直下）。GPU なしの確認は `DINO_SEPARATOR_FAKE_FEATURES=1` を付ける
-- フロントの検査：`cd frontend && npm run lint && npm run typecheck && npm test && npm run build`、E2E は `npm run test:e2e`
+- フロントの検査：`cd frontend && npm run lint && npm run typecheck && npm test && npm run build`、E2E は `npm run test:e2e`（モック）と `npm run test:e2e:real`（実バックエンド）
 - `openapi.json` とサンプルの再生成：`cd backend && uv run python -m app.export_openapi`（一時フォルダ内で完結する）
 
 ## 10. 更新ルール

@@ -49,6 +49,24 @@ npm run test:e2e      # Playwright（モック使用）
 - 履歴の古い3件目は取り消せない（取り消せない理由の表示を確認できる）
 - 設定画面で該当なし保存先を `D:/dino-separator/library/_該当なし` のように正解ルート配下へ指定すると、ライブラリに印つきで現れる
 
+## 実バックエンドでの開発・E2E
+
+前提：`backend/` で `uv sync`（GPU なしなら `uv sync --no-group ml`）済み。手順の詳細は `backend/docs/setup.md`。
+
+```bash
+# 開発：バックエンドを起動し、Vite のプロキシ先を合わせる（既定は 127.0.0.1:8765）
+cd backend && DINO_SEPARATOR_FAKE_FEATURES=1 DINO_SEPARATOR_DEV=1 DINO_SEPARATOR_CONFIG=/path/config.toml DINO_SEPARATOR_PORT=8765 uv run dino-separator
+cd frontend && npm run dev                                   # 別ポートなら VITE_API_TARGET=http://127.0.0.1:<port> npm run dev
+
+# 実バックエンドの E2E（通常の npm run test:e2e には含まれない）
+npm run build && npm run test:e2e:real
+```
+
+- `DINO_SEPARATOR_FAKE_FEATURES=1` で特徴抽出を軽い偽実装にする（GPU・DINOv3 不要）
+- `test:e2e:real`（`scripts/e2e-real.mjs`）は、一時フォルダにテストデータ（`scripts/make-test-data.mjs`。分類対象3つ・サブフォルダあり・縦長/横長/正方形の PNG）を作り、空きポートでバックエンドと Vite を起動し、`e2e-real/flow.spec.ts`（除外設定 → 学習 → アップロード → 分類 → 保存 → 取り消し、該当なし保存と取り消し、配色）を実行する。続けてバックエンドを再起動し、`e2e-real/persist.spec.ts`（設定が config.toml に残る、`dist` が `/` で配信される）を実行する。終了時にプロセスを止める
+- 一時フォルダの置き場は環境変数 `E2E_SCRATCH_BASE`（既定は OS の一時フォルダ）
+- 設定は `playwright.real.config.ts`
+
 ## キーボード操作（受信箱・選別）
 
 画面内のヘルプは `?` キーまたは左下の「キーボード操作」から開く。

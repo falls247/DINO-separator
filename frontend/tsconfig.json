@@ -16,5 +16,5 @@
     "resolveJsonModule": true,
     "types": ["vite/client", "vitest/globals", "@testing-library/jest-dom", "node"]
   },
-  "include": ["src", "e2e", "vite.config.ts", "playwright.config.ts", "eslint.config.js"]
+  "include": ["src", "e2e", "e2e-real", "scripts", "playwright.real.config.ts", "vite.config.ts", "playwright.config.ts", "eslint.config.js"]
 }

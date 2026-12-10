@@ -144,7 +144,7 @@
 | `frontend/e2e/flow.spec.ts` | 除外設定 → 学習 → アップロード → 分類 → 保存 → 取り消し（モック） |
 | `frontend/e2e-real/flow.spec.ts` | 実バックエンドで、上の流れに加えて該当なし保存と取り消し、ファイルが実際に移動・復元されること |
 | `frontend/e2e-real/persist.spec.ts` | バックエンドの再起動後も配色・除外・該当なし保存先が config.toml に残り、`/` の静的配信で画面に反映される |
-| `tests/unit/ta/test_app.py` | SSE の途中接続と終了、エラー形式、静的配信 |
+| `tests/unit/ta/test_app.py` | SSE の途中接続と終了、エラー形式、開発時 CORS と静的配信 |
 
 ## 8. 落とし穴
 

@@ -32,6 +32,7 @@
 class FeatureSignature:
     model_id: str
     preprocess_version: int
+    params: str = ""                     # 前処理パラメータ（長辺・重なり・短辺下限）。TE で追加。変わると既存の分類器は使用不可
 
 @dataclass(frozen=True)
 class FeatureResult:
@@ -67,14 +68,14 @@ JobFn = Callable[[ProgressFn], dict[str, Any] | None]   # 戻り値はジョブ�
 | `SettingsAdmin`（TA） | `snapshot() -> SettingsResponse`、`update(body: SettingsBody) -> SettingsResponse` | 設定 API 専用。`Settings` と同じ実体でよい。不正なら `AppError(INVALID_SETTINGS)` |
 | `PathGuard`（TA） | `resolve_library(rel: str) -> Path`、`resolve_temp(rel: str) -> Path`、`resolve_unknown_dest() -> Path \| None`、`to_library_rel(abs_path: Path) -> str`、`validate_folder_name(name: str) -> str` | 範囲外は `AppError(PATH_OUT_OF_ROOT)`、名前不正は `AppError(INVALID_NAME)`。`resolve_library("")` は正解ルート自身 |
 | `JobRunner`（TA） | `submit(kind: str, fn: JobFn) -> str`、`get(job_id: str) -> JobInfo \| None` | 同じ kind が queued・running なら既存 ID を返す。`train`・`classify` はどちらも GPU ジョブとして直列に実行する。`fn` が `AppError` を投げたらそのコード、それ以外は `JOB_FAILED` |
-| `FeatureStore`（TB） | `get_or_compute(refs: Sequence[ImageRef], on_progress: ProgressFn \| None = None) -> FeatureResult`、`has(sha256: str) -> bool`、`signature() -> FeatureSignature` | 失敗は例外にせず `failures` に入れる |
+| `FeatureStore`（TB） | `get_or_compute(refs: Sequence[ImageRef], on_progress: ProgressFn \| None = None) -> FeatureResult`、`has(sha256: str) -> bool`、`signature() -> FeatureSignature` | 画像ごとの失敗は例外にせず `failures` に入れる。重みが取得できない場合（`ModelLoadError`）だけは送出する（全画像が失敗扱いになり原因が見えなくなるのを避けるため） |
 | `Trainer`（TC） | `fit(samples: Sequence[TrainingSample], features: Mapping[str, ImageFeatures], signature: FeatureSignature, on_progress: ProgressFn \| None = None) -> ModelBundle` | 返す bundle は `version=0`、成果物は data_dir 配下の一時フォルダ。データ不足は `AppError(NOT_ENOUGH_DATA)` |
 | `ModelStore`（TC） | `save(bundle) -> ModelBundle`（版番号を振って返す。使用中にはしない）、`activate(version: int) -> bool`（使用中が変わったら True）、`current() -> ModelBundle \| None`、`list() -> list[ModelBundle]`、`get(version: int) -> ModelBundle \| None`、`is_usable(bundle) -> tuple[bool, str \| None]` | 使用不可の版を `activate` すると `AppError(MODEL_NOT_READY)` |
 | `Predictor`（TC） | `predict(features: ImageFeatures, bundle: ModelBundle, top_k: int) -> Prediction` | τ1・τ2 は `Settings` の値、None なら `bundle.thresholds` |
 | `LibraryIndex`（TD） | `training_samples() -> list[TrainingSample]`、`summary() -> LibrarySummary` | 呼ぶたびに再走査。`LibrarySummary` は分類対象数・振り分け先数・画像数・警告（TD が型を定義して contracts に置く。T0 が雛形を用意） |
 | `InboxIndex`（TD） | `pending(item_ids: Sequence[str] \| None) -> list[tuple[str, ImageRef]]`、`mark_predicted(item_id: str, flags: frozenset[str]) -> None`、`reset_predictions() -> None`、`active_item_ids() -> set[str]` | 下記 5節 |
 | `PredictionReader`（TE） | `get_many(item_ids: Sequence[str]) -> dict[str, Prediction]` | 古い版の結果も `stale=True` で返す |
-| `PredictionWriter`（TE） | `put(item_id: str, prediction: Prediction) -> None`、`invalidate_all() -> None`、`prune(keep_item_ids: set[str]) -> None` | `invalidate_all()` は全結果を stale にし、`InboxIndex.reset_predictions()` を呼ぶ |
+| `PredictionWriter`（TE） | `put(item_id: str, prediction: Prediction) -> None`、`invalidate_all() -> None`、`prune(keep_item_ids: set[str]) -> None` | `invalidate_all()` は、受信箱にない項目の結果を消し、残りを stale にし、`InboxIndex.reset_predictions()` を呼ぶ（この順序。取り消しで戻った項目を再分類の対象にするため）。`get_many` は結果のある項目だけを返す |
 
 ## 5. 状態遷移と責任の分界
 
@@ -186,16 +187,16 @@ ADR-008 の一覧に、次を加える。
                                                                        // UI は「max_prob < τ1 または max_sim < τ2」の割合を保留率の目安として表示する
 ```
 
-**エラー**（`app/contracts/errors.py`）
+**エラー**（`app/contracts/errors.py`。全ルートの OpenAPI に 400/404/409/413/422/500 の `ErrorResponse` を宣言済み。422 も `{code, message}`）
 - `AppError(code, message)`。HTTP の対応：`PATH_OUT_OF_ROOT` 400、`INVALID_NAME` 400、`INVALID_IMAGE` 400、`INVALID_SETTINGS` 400、`NOT_FOUND` 404、`FILE_TOO_LARGE` 413、`VALIDATION_ERROR` 422、`NOT_ENOUGH_DATA` 422、`MODEL_NOT_READY` 409、`UNKNOWN_DEST_NOT_SET` 409、`UNDO_NOT_POSSIBLE` 409、`JOB_FAILED` 500、`INTERNAL` 500
 - `INVALID_SETTINGS`、`VALIDATION_ERROR`、`INTERNAL` は本書で追加した
 
 ## 7. 依存性注入と配線
 
 - `app/deps.py`（T0 所有）：`Container`（各インターフェースの実装を持つ dataclass）と、FastAPI 用の取得関数（`get_settings`、`get_path_guard`、…）。`request.app.state.container` から引く
-- `app/main.py`：`create_app(container: Container | None = None) -> FastAPI` と `build_container() -> Container`。実装の差し替えは `build_container()` の1か所だけで行う。T0 時点ではすべてフェイク。TE が実物へ切り替える
+- `app/main.py`：`create_app(container=None, static_dir=None) -> FastAPI`、`build_container(config_path=None) -> Container`（実物）、`build_fake_container(base) -> Container`（テスト・サンプル生成用のフェイク）。実装の差し替えはこの2関数だけで行う
 - ルーターが自トラック内部のサービス（TD の受信箱の一覧・移動・取り消しなど、インターフェースにない機能）を使う場合は、自トラックのファイル内に取得関数を置き、`Container` の `db`・`settings`・`path_guard` などから要求ごとに組み立てる（DB に状態を持つので組み立ては軽い）。`Container` にフィールドを足さない
-- 環境変数 `DINO_SEPARATOR_FAKE_FEATURES=1` で、`FeatureStore` だけをフェイクに戻せる（TE-4）
+- 環境変数 `DINO_SEPARATOR_FAKE_FEATURES=1` で、特徴抽出だけを GPU なしの軽い抽出器（`app/pipeline/fake_extractor.py` の `ColorExtractor`、model_id `fake:color`）に替えられる（TE-4）
 
 ## 8. DB とスレッド
 

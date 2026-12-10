@@ -1,0 +1,102 @@
+{
+  "items": [
+    {
+      "id": "itm_0001",
+      "filename": "sample1.png",
+      "width": 1200,
+      "height": 1800,
+      "size_bytes": 123456,
+      "status": "predicted",
+      "hold_reason": null,
+      "flags": [],
+      "candidates": [
+        {
+          "path": "分類対象A/サブX",
+          "target": "分類対象A",
+          "score": 0.82
+        },
+        {
+          "path": "分類対象A",
+          "target": "分類対象A",
+          "score": 0.11
+        },
+        {
+          "path": "分類対象B/サブY",
+          "target": "分類対象B",
+          "score": 0.04
+        }
+      ],
+      "model_version": 2,
+      "stale": false,
+      "added_at": "2026-12-10T09:00:00Z"
+    },
+    {
+      "id": "itm_0002",
+      "filename": "sample2.png",
+      "width": 1200,
+      "height": 1800,
+      "size_bytes": 123456,
+      "status": "predicted",
+      "hold_reason": null,
+      "flags": [],
+      "candidates": [
+        {
+          "path": "分類対象A/サブX",
+          "target": "分類対象A",
+          "score": 0.82
+        },
+        {
+          "path": "分類対象A",
+          "target": "分類対象A",
+          "score": 0.11
+        },
+        {
+          "path": "分類対象B/サブY",
+          "target": "分類対象B",
+          "score": 0.04
+        }
+      ],
+      "model_version": 2,
+      "stale": false,
+      "added_at": "2026-12-10T09:00:00Z"
+    },
+    {
+      "id": "itm_0003",
+      "filename": "sample3.png",
+      "width": 1200,
+      "height": 1800,
+      "size_bytes": 123456,
+      "status": "predicted",
+      "hold_reason": null,
+      "flags": [],
+      "candidates": [
+        {
+          "path": "分類対象A/サブX",
+          "target": "分類対象A",
+          "score": 0.82
+        },
+        {
+          "path": "分類対象A",
+          "target": "分類対象A",
+          "score": 0.11
+        },
+        {
+          "path": "分類対象B/サブY",
+          "target": "分類対象B",
+          "score": 0.04
+        }
+      ],
+      "model_version": 2,
+      "stale": false,
+      "added_at": "2026-12-10T09:00:00Z"
+    }
+  ],
+  "total": 3,
+  "page": 1,
+  "page_size": 200,
+  "counts": {
+    "unclassified": 0,
+    "predicted": 3,
+    "held": 0
+  }
+}

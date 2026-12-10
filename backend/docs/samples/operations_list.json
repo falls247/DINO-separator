@@ -1,0 +1,17 @@
+{
+  "items": [
+    {
+      "id": "op_0001",
+      "created_at": "2026-12-10T09:30:00Z",
+      "type": "save",
+      "item_id": "itm_0001",
+      "filename": "a.png",
+      "src_filename": "a.png",
+      "dest_area": "library",
+      "dest_path": "分類対象A/サブX/a.png",
+      "undone": false,
+      "undone_at": null
+    }
+  ],
+  "total": 1
+}

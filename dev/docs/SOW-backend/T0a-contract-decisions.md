@@ -1,0 +1,215 @@
+# SOW（バックエンド）T0a：契約の補足決定
+
+- 位置づけ：`T0-contracts.md` と `../ADR.md` の未定義・矛盾箇所を、実装開始前に確定させたもの。T0〜TE と frontend の全担当が読む
+- 作成日：2026-12-10
+- 優先順位：本書 ＞ `T0-contracts.md` ＞ 各トラック SOW。ADR の決定内容は変えない（API の追加・項目の追加のみ）
+
+---
+
+## 1. 配置
+
+| 物 | 場所 | 備考 |
+|---|---|---|
+| バックエンド | `backend/`（uv プロジェクト、パッケージ名 `app`） | `00-overview.md` 5節の構成を `backend/` 配下に置く |
+| フロントエンド | `frontend/` | |
+| `openapi.json` | `backend/openapi.json` | `cd backend && uv run python -m app.export_openapi` で再生成 |
+| サンプル応答 | `backend/docs/samples/*.json` | T0-7 の `docs/samples/`。リポジトリ直下の `docs/` は利用者向けのため使わない |
+| 手順書（TE-7 など） | `backend/docs/`、`frontend/README.md` | |
+| 開発者向け文書 | `dev/docs/` | `codebase_overview.md` は親（プライマリ）が更新する |
+
+## 2. 依存パッケージ（T0 が全トラックぶんを宣言する）
+
+- 本体：fastapi、uvicorn[standard]、pydantic（v2）、python-multipart、sse-starlette、tomlkit、numpy、pillow、scikit-learn、joblib
+- 依存グループ `dev`：pytest、httpx、ruff、mypy
+- 依存グループ `ml`：torch（CUDA 12.8 版の配布元を `[tool.uv.sources]` で指定）、transformers（4.56.0 以上）
+- `[tool.uv] default-groups = ["dev", "ml"]`。GPU のない CI では `uv sync --no-group ml` で動くこと。torch と transformers は使う関数の中で遅延 import する
+- 各トラックは `pyproject.toml` を編集しない。追加が必要なら親へ報告する
+
+## 3. 共通データ型の追加・変更（`app/contracts/types.py`）
+
+```python
+@dataclass(frozen=True)
+class FeatureSignature:
+    model_id: str
+    preprocess_version: int
+
+@dataclass(frozen=True)
+class FeatureResult:
+    features: dict[str, ImageFeatures]   # キーは sha256。成功したものだけ
+    failures: dict[str, str]             # sha256 -> 失敗理由。読めない画像、VRAM 不足など
+
+@dataclass(frozen=True)
+class Prediction:
+    candidates: list[Candidate]          # スコア降順
+    flags: frozenset[str]                # "unknown"、"mixed"
+    model_version: int
+    stale: bool = False                  # 分類器の版が変わり、再分類が必要
+
+@dataclass(frozen=True)
+class ModelBundle:
+    version: int                         # 0 は未保存（Trainer.fit の直後）
+    artifact_dir: Path
+    metrics: dict[str, Any]              # 構造は 6節の TrainMetrics に従う
+    thresholds: dict[str, float]         # {"tau1": ..., "tau2": ...}（自動決定値）
+    signature: FeatureSignature
+    feature_dim: int
+    n_images: int
+    created_at: datetime                 # UTC
+
+JobFn = Callable[[ProgressFn], dict[str, Any] | None]   # 戻り値はジョブの result に入る
+```
+
+## 4. インターフェースの確定版（`app/contracts/interfaces.py`、すべて `typing.Protocol`）
+
+| インターフェース | メソッド・属性 | 補足 |
+|---|---|---|
+| `Settings`（TA） | 読み取り専用プロパティ：`library_root: Path`、`temp_dir: Path`、`unknown_dest: Path \| None`、`data_dir: Path`、`model_id: str`、`long_side: int`、`tile_overlap: float`、`min_short_side: int`、`batch_size: int`、`top_k: int`、`tau1: float \| None`、`tau2: float \| None`、`min_class_size: int`、`second_stage: bool`、`train_with_tiles: bool`、`global_weight: float`、`mixed_confidence: float`、`upload_max_bytes: int`、`page_size: int`、`theme: str`。メソッド：`excluded_paths() -> list[str]`、`set_excluded_paths(paths: list[str]) -> None` | 値は呼ぶたびに最新（手での編集の読み直しを反映）。パスは絶対パスに解決済み |
+| `SettingsAdmin`（TA） | `snapshot() -> SettingsResponse`、`update(body: SettingsBody) -> SettingsResponse` | 設定 API 専用。`Settings` と同じ実体でよい。不正なら `AppError(INVALID_SETTINGS)` |
+| `PathGuard`（TA） | `resolve_library(rel: str) -> Path`、`resolve_temp(rel: str) -> Path`、`resolve_unknown_dest() -> Path \| None`、`to_library_rel(abs_path: Path) -> str`、`validate_folder_name(name: str) -> str` | 範囲外は `AppError(PATH_OUT_OF_ROOT)`、名前不正は `AppError(INVALID_NAME)`。`resolve_library("")` は正解ルート自身 |
+| `JobRunner`（TA） | `submit(kind: str, fn: JobFn) -> str`、`get(job_id: str) -> JobInfo \| None` | 同じ kind が queued・running なら既存 ID を返す。`train`・`classify` はどちらも GPU ジョブとして直列に実行する。`fn` が `AppError` を投げたらそのコード、それ以外は `JOB_FAILED` |
+| `FeatureStore`（TB） | `get_or_compute(refs: Sequence[ImageRef], on_progress: ProgressFn \| None = None) -> FeatureResult`、`has(sha256: str) -> bool`、`signature() -> FeatureSignature` | 失敗は例外にせず `failures` に入れる |
+| `Trainer`（TC） | `fit(samples: Sequence[TrainingSample], features: Mapping[str, ImageFeatures], signature: FeatureSignature, on_progress: ProgressFn \| None = None) -> ModelBundle` | 返す bundle は `version=0`、成果物は data_dir 配下の一時フォルダ。データ不足は `AppError(NOT_ENOUGH_DATA)` |
+| `ModelStore`（TC） | `save(bundle) -> ModelBundle`（版番号を振って返す。使用中にはしない）、`activate(version: int) -> bool`（使用中が変わったら True）、`current() -> ModelBundle \| None`、`list() -> list[ModelBundle]`、`get(version: int) -> ModelBundle \| None`、`is_usable(bundle) -> tuple[bool, str \| None]` | 使用不可の版を `activate` すると `AppError(MODEL_NOT_READY)` |
+| `Predictor`（TC） | `predict(features: ImageFeatures, bundle: ModelBundle, top_k: int) -> Prediction` | τ1・τ2 は `Settings` の値、None なら `bundle.thresholds` |
+| `LibraryIndex`（TD） | `training_samples() -> list[TrainingSample]`、`summary() -> LibrarySummary` | 呼ぶたびに再走査。`LibrarySummary` は分類対象数・振り分け先数・画像数・警告（TD が型を定義して contracts に置く。T0 が雛形を用意） |
+| `InboxIndex`（TD） | `pending(item_ids: Sequence[str] \| None) -> list[tuple[str, ImageRef]]`、`mark_predicted(item_id: str, flags: frozenset[str]) -> None`、`reset_predictions() -> None`、`active_item_ids() -> set[str]` | 下記 5節 |
+| `PredictionReader`（TE） | `get_many(item_ids: Sequence[str]) -> dict[str, Prediction]` | 古い版の結果も `stale=True` で返す |
+| `PredictionWriter`（TE） | `put(item_id: str, prediction: Prediction) -> None`、`invalidate_all() -> None`、`prune(keep_item_ids: set[str]) -> None` | `invalidate_all()` は全結果を stale にし、`InboxIndex.reset_predictions()` を呼ぶ |
+
+## 5. 状態遷移と責任の分界
+
+**受信箱の状態（TD が所有）**
+- `status`：`unclassified`、`predicted`、`held`。`held` には `hold_reason`（`auto`：フラグによる自動保留、`user`：ユーザー操作）を持たせる
+- `pending(None)`：`unclassified` のすべて。`pending(ids)`：指定 ID のうち受信箱に残っているもの（状態は問わない。再分類用）
+- `mark_predicted(id, flags)`：flags が空なら `predicted`、空でなければ `held`（auto）。ただし `held`（user）の項目は状態を変えない
+- `reset_predictions()`：`predicted` と `held`（auto）を `unclassified` に戻す。`held`（user）は変えない
+- 保存・該当なし保存で受信箱から外れた項目は、行を消さず「移動済み」とする。`item_id` は取り消しで同じ ID のまま復元する
+- 取り消し時、移動前の状態が `predicted` か `held`（auto）で、`PredictionReader` に結果がなければ `unclassified` に戻す
+
+**分類結果の無効化**
+- 学習ジョブ（TE）：`ModelStore.save()` → `activate(new)` → `PredictionWriter.invalidate_all()`
+- 版の切り替え API（TC の `api/models.py`）：`ModelStore.activate()` が True を返したら、依存性注入で受け取った `PredictionWriter.invalidate_all()` を呼ぶ
+- 結果の掃除：分類ジョブ（TE）の開始時に `PredictionWriter.prune(InboxIndex.active_item_ids())` を呼ぶ
+
+**ジョブの result（TE が作る）**
+- 学習：`{"model_version": int, "n_images": int, "n_failed": int, "failures": [{"path": str, "reason": str}]}`（failures は先頭 100 件）
+- 分類：`{"n_classified": int, "n_failed": int, "failures": [...]}`
+
+## 6. 外部 API の確定版
+
+ADR-008 の一覧に、次を加える。
+
+| メソッドとパス | 担当 | 内容 |
+|---|---|---|
+| `GET /api/train/summary` | TE | 学習開始前の要約（TE-1、WP-F3） |
+
+入出力モデルは `app/contracts/api_models.py`（T0 所有）に Pydantic で定義し、全ルーターが共有する。フロントは `openapi.json` から型を生成する。主要な形：
+
+```jsonc
+// GET/PUT /api/settings（PUT は settings 全体を送る全置換。tau1・tau2 の null は「自動」）
+{ "settings": {
+    "paths": { "library_root": "D:/...", "temp_dir": "D:/...", "unknown_dest": null, "data_dir": "./data" },
+    "training": { "excluded": ["分類対象C"] },
+    "classifier": { "top_k": 3, "min_class_size": 5, "second_stage": true, "tau1": null, "tau2": null,
+                    "train_with_tiles": false, "global_weight": 0.5, "mixed_confidence": 0.7 },
+    "extractor": { "model_id": "facebook/dinov3-vitl16-pretrain-lvd1689m", "long_side": 768,
+                   "tile_overlap": 0.2, "min_short_side": 224, "batch_size": 8 },
+    "upload": { "max_size_mb": 50 },
+    "ui": { "theme": "system", "page_size": 200 } },
+  "config_path": "/abs/path/config.toml",
+  "warnings": ["..."],               // 手での編集が不正だった場合など
+  "requires_reextract": false }      // PUT でモデル ID・長辺上限が変わったとき true
+
+// GET /api/library/tree
+{ "root": { "path": "", "name": "", "direct_count": 0, "total_count": 1520,
+            "excluded": false, "excluded_by_parent": false, "is_unknown_dest": false,
+            "warnings": ["FEW_IMAGES"], "children": [ /* 同じ形 */ ] },
+  "summary": { "n_targets": 12, "n_destinations": 30, "n_images": 1500 },
+  "unreadable": [ { "path": "分類対象A/broken.png", "reason": "..." } ] }
+// PUT /api/library/exclusions  { "excluded": ["..."] } -> { "excluded": ["...正規化済み"] }
+// POST /api/library/folders     { "parent": "分類対象A", "name": "サブX" } -> { "path": "分類対象A/サブX", "created": true }
+
+// GET /api/inbox?status=&flag=&target=&min_score=&max_score=&sort=score_desc|score_asc|filename_asc|filename_desc&page=1&page_size=
+{ "items": [ { "id": "itm_...", "filename": "...", "width": 1200, "height": 1800, "size_bytes": 123,
+               "status": "held", "hold_reason": "auto", "flags": ["unknown"],
+               "candidates": [ { "path": "...", "target": "...", "score": 0.82 } ],
+               "model_version": 7, "stale": false, "added_at": "ISO8601" } ],
+  "total": 1234, "page": 1, "page_size": 200,
+  "counts": { "unclassified": 10, "predicted": 1200, "held": 24 } }
+// POST /api/inbox/upload（multipart、フィールド名 files）
+{ "results": [ { "filename": "a.png", "ok": true, "item_id": "itm_...", "stored_filename": "a (1).png",
+                 "code": null, "message": null } ] }
+// POST /api/inbox/rescan -> { "added": 3, "removed": 1, "total": 1234 }
+
+// POST /api/items/actions（ADR-008 の要求形）
+{ "results": [ { "item_id": "itm_...", "ok": true, "operation_id": "op_...", "dest_path": "分類対象A/サブX/a.png",
+                 "code": null, "message": null } ] }
+// GET /api/operations?page=&page_size=
+{ "items": [ { "id": "op_...", "created_at": "ISO8601", "type": "save | save_unknown", "item_id": "itm_...",
+               "filename": "a.png", "src_filename": "a.png",
+               "dest_area": "library | unknown", "dest_path": "分類対象A/サブX/a.png",   // dest_area からの相対
+               "undone": false, "undone_at": null } ],
+  "total": 10 }
+// POST /api/operations/{id}/undo -> { "operation": { ... }, "item_id": "itm_...", "restored_filename": "a.png" }
+
+// POST /api/train -> { "job_id": "job_..." }
+// GET /api/train/summary
+{ "n_targets": 12, "n_destinations": 30, "n_images": 1500, "n_new_since_last": 40, "n_uncached": 40,
+  "last_model_version": 6, "warnings": [ { "code": "FEW_IMAGES", "path": "...", "message": "..." } ] }
+// POST /api/classify  { "item_ids": null } -> { "job_id": "job_..." }
+
+// GET /api/jobs/{id}
+{ "id": "job_...", "kind": "train", "state": "running",
+  "progress": { "done": 120, "total": 1500, "phase": "extract | fit | evaluate | predict" },
+  "error": null, "result": null, "created_at": "...", "started_at": "...", "finished_at": null }
+// GET /api/jobs/{id}/events：SSE。イベント名は "job"、data はジョブ JSON（上と同じ形）。接続時に1件、
+//   以降は変化時に最短 200ms 間隔で送り、succeeded・failed の送信後に閉じる
+
+// GET /api/models -> [ { "version": 7, "created_at": "...", "n_images": 1500, "accuracy": 0.93, "top3_accuracy": 0.99,
+//                        "active": true, "usable": true, "unusable_reason": null, "model_id": "..." } ]
+// GET /api/models/{version} -> 上の各項目 + "metrics": TrainMetrics + "thresholds": { "tau1": 0.35, "tau2": 0.4 }
+// POST /api/models/{version}/activate -> 上の一覧の1件
+```
+
+**TrainMetrics（`ModelBundle.metrics` と `GET /api/models/{version}` の `metrics`）**
+
+```jsonc
+{ "n_samples": 1500, "n_targets": 12, "n_destinations": 30, "cv_folds": 5, "duration_sec": 12.3,
+  "accuracy": 0.93, "top3_accuracy": 0.99,                          // 振り分け先の単位
+  "stage1": { "per_target": [ { "target": "A", "precision": 0.9, "recall": 0.95, "support": 120 } ],
+              "confusion": { "labels": ["A", "B"], "matrix": [[110, 10], [3, 97]] } },
+  "stage2": [ { "target": "A", "method": "logreg | knn | none", "n_classes": 3, "accuracy": 0.88 } ],
+  "class_counts": [ { "path": "A/サブX", "target": "A", "count": 40 } ],
+  "warnings": [ { "code": "FEW_IMAGES | SINGLE_IMAGE_EXCLUDED | DUPLICATES", "path": "...", "message": "..." } ],
+  "unknown_detection": { "per_target": [ { "target": "A", "unknown_rate": 0.8 } ], "mean_rate": 0.75 },
+  "cv_scores": { "max_prob": [0.9, ...], "max_sim": [0.8, ...] } }   // 交差検証での各サンプルの値（最大 2,000 件）。
+                                                                       // UI は「max_prob < τ1 または max_sim < τ2」の割合を保留率の目安として表示する
+```
+
+**エラー**（`app/contracts/errors.py`）
+- `AppError(code, message)`。HTTP の対応：`PATH_OUT_OF_ROOT` 400、`INVALID_NAME` 400、`INVALID_IMAGE` 400、`INVALID_SETTINGS` 400、`NOT_FOUND` 404、`FILE_TOO_LARGE` 413、`VALIDATION_ERROR` 422、`NOT_ENOUGH_DATA` 422、`MODEL_NOT_READY` 409、`UNKNOWN_DEST_NOT_SET` 409、`UNDO_NOT_POSSIBLE` 409、`JOB_FAILED` 500、`INTERNAL` 500
+- `INVALID_SETTINGS`、`VALIDATION_ERROR`、`INTERNAL` は本書で追加した
+
+## 7. 依存性注入と配線
+
+- `app/deps.py`（T0 所有）：`Container`（各インターフェースの実装を持つ dataclass）と、FastAPI 用の取得関数（`get_settings`、`get_path_guard`、…）。`request.app.state.container` から引く
+- `app/main.py`：`create_app(container: Container | None = None) -> FastAPI` と `build_container() -> Container`。実装の差し替えは `build_container()` の1か所だけで行う。T0 時点ではすべてフェイク。TE が実物へ切り替える
+- ルーターが自トラック内部のサービス（TD の受信箱の一覧・移動・取り消しなど、インターフェースにない機能）を使う場合は、自トラックのファイル内に取得関数を置き、`Container` の `db`・`settings`・`path_guard` などから要求ごとに組み立てる（DB に状態を持つので組み立ては軽い）。`Container` にフィールドを足さない
+- 環境変数 `DINO_SEPARATOR_FAKE_FEATURES=1` で、`FeatureStore` だけをフェイクに戻せる（TE-4）
+
+## 8. DB とスレッド
+
+- SQLite ファイルは `<data_dir>/dino.sqlite3`。`app/store/db.py` の `Database` が接続・トランザクション・マイグレーションを提供する
+- 接続は操作ごとに開く（`check_same_thread=False`、WAL、`foreign_keys=ON`）。ジョブはワーカースレッドで動き、API はスレッドプールで動くため、接続を共有しない
+- マイグレーションのファイル名：`NNN_<トラック>_<名前>.sql`。番号帯は T0 `000〜099`、TA `100〜199`、TB `200〜299`、TC `300〜399`、TD `400〜499`、TE `500〜599`
+- API の関数は同期関数（`def`）で書く
+
+## 9. 並列作業のルール（全ワーカー共通）
+
+- 自分のトラックの所有ファイル、自分の番号帯のマイグレーション、`tests/unit/<トラック名小文字>/` だけを編集する
+- `pyproject.toml`、`uv.lock`、`app/contracts/`、`app/deps.py`、`app/fakes/` は T0 以外が編集しない（`app/main.py` は TA と TE のみ）。変更が必要なら、作業を止めずに回避策を取り、親への報告に書く
+- git の書き込み操作（add、commit、checkout、stash など）をしない。コミットは親が行う
+- テストは自分の範囲だけを実行する（例：`uv run pytest tests/unit/tc`、`uv run mypy app/ml/trainer.py ...`、`uv run ruff check <自分のファイル>`）。`ruff --fix` や `ruff format` をリポジトリ全体にかけない
+- テストは SOW の「テスト」節の項目を満たす最小限にする。重複を避け、パラメタライズで束ねる。同じ失敗の修正と再実行は2サイクルまで
+- 乱数は固定する。秘密情報（Hugging Face のトークンなど）をコード・ログ・文書に書かない
+- 報告は、変更概要と変更ファイル、実行したコマンドと結果、未解決の問題、重要な判断と残存リスク、`codebase_overview.md` に載せるべき事項（意図・不変条件・落とし穴を数行）とする

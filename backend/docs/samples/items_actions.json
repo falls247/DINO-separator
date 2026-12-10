@@ -1,0 +1,28 @@
+{
+  "results": [
+    {
+      "item_id": "itm_0001",
+      "ok": true,
+      "operation_id": "op_0001",
+      "dest_path": "分類対象A/サブX",
+      "code": null,
+      "message": null
+    },
+    {
+      "item_id": "itm_0002",
+      "ok": true,
+      "operation_id": null,
+      "dest_path": null,
+      "code": null,
+      "message": null
+    },
+    {
+      "item_id": "itm_0003",
+      "ok": true,
+      "operation_id": "op_0003",
+      "dest_path": "unknown/a.png",
+      "code": null,
+      "message": null
+    }
+  ]
+}

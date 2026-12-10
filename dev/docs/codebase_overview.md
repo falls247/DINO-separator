@@ -1,0 +1,94 @@
+# DINO-separator コードベース概要
+
+| 節 | 見出し | 内容 |
+|---|---|---|
+| 0 | 文書一覧 | dev/docs 内の文書と読むとき |
+| 1 | 位置づけ | このアプリが何をするか |
+| 2 | 全体像 | 層、トラック、依存の向き |
+| 3 | ファイルマップ | どこに何があるか |
+| 4 | 処理の流れ | 学習・分類・保存をメンバー名で追う |
+| 5 | スレッド規約 | ジョブ、API、DB 接続の扱い |
+| 6 | 改修レシピ | やりたいこと別の触る場所 |
+| 7 | テスト対応表 | どのテストが何を守るか |
+| 8 | 落とし穴 | 間違えやすい点 |
+| 9 | 調べ方 | 読み始めの手順とコマンド |
+| 10 | 更新ルール | この文書をいつ直すか |
+
+## 0. 文書一覧
+
+| 文書 | 内容 | 読むとき |
+|---|---|---|
+| `ADR.md` | 設計判断（ADR-001〜010）、外部 API 一覧 | 振る舞いの根拠を知りたいとき |
+| `SOW-backend/00-overview.md` | バックエンドのトラック分割と所有 | どのファイルを誰が持つか知りたいとき |
+| `SOW-backend/T0a-contract-decisions.md` | 契約の補足決定（型、インターフェース、API の JSON 形、状態遷移） | インターフェースや API を変えるとき。他の SOW より優先 |
+| `SOW-backend/T*.md` | トラック別の作業範囲と受け入れ基準 | そのトラックを改修するとき |
+| `SOW-frontend.md` | 画面と操作の要件 | フロントを改修するとき |
+
+## 1. 位置づけ
+
+正解フォルダの画像から DINOv3 特徴量を抽出して2段階の分類器を学習し、temp フォルダの画像に保存先の候補を出し、ユーザーの選別に従ってファイルを移動するローカル Web アプリ。バックエンド（FastAPI、`backend/`）とフロントエンド（React、`frontend/`）の2層で、`127.0.0.1` だけで動く。
+
+## 2. 全体像
+
+- バックエンドはトラック単位でファイルと DB テーブルを排他的に所有する（`SOW-backend/00-overview.md` 5節）。トラック間は `app/contracts/interfaces.py` の Protocol だけでつながる
+- 依存の向き：`api/*` → `deps.py`（Container）→ `contracts` ←（実装）`core`・`ml`・`store`・`pipeline`。実装モジュール同士は直接 import しない
+- 実装の差し替え点は `app/main.py` の `build_container()` だけ。T0 時点はすべて `app/fakes/` のフェイク
+
+## 3. ファイルマップ
+
+| 場所 | 役割 | 所有 |
+|---|---|---|
+| `backend/app/contracts/` | 共通型（types）、Protocol（interfaces）、エラーコード（errors）、API の入出力モデル（api_models） | T0 |
+| `backend/app/deps.py` | `Container` と FastAPI 用の取得関数 | T0 |
+| `backend/app/fakes/` | 全インターフェースのフェイク | T0 |
+| `backend/app/store/db.py` | SQLite 接続、トランザクション、マイグレーション | T0 |
+| `backend/app/main.py` | `create_app()`、`build_container()`、エラーハンドラー | TA（配線は TE） |
+| `backend/app/api/*.py` | ルーター。ファイルの所有は `00-overview.md` 6節 | 各トラック |
+| `backend/app/export_openapi.py` | `openapi.json` と `docs/samples/` の生成 | T0 |
+| `backend/migrations/` | `NNN_<トラック>_<名前>.sql`。番号帯は T0a 8節 | 各トラック |
+| `backend/openapi.json` | フロントの型生成の元 | T0（生成物） |
+
+## 4. 処理の流れ
+
+（TA〜TE の実装後に記載する）
+
+## 5. スレッド規約
+
+- API の関数は同期 `def`（FastAPI のスレッドプールで動く）
+- DB 接続は操作ごとに開く（`Database` が `check_same_thread=False`、WAL、`foreign_keys=ON` で開く）。接続をスレッド間で共有しない
+- `Database.transaction()` は `BEGIN IMMEDIATE`
+
+## 6. 改修レシピ
+
+| やりたいこと | 触る場所（順に） | 注意・テスト |
+|---|---|---|
+| 外部 API の形を変える | `contracts/api_models.py` → 該当 `api/*.py` → `uv run python -m app.export_openapi` → フロントの型再生成 | フロント担当と合意が必要。`tests/unit/t0` がサンプルの存在を確認する |
+| インターフェースを変える | `contracts/interfaces.py` → `fakes/` → 実装トラック → T0a 4節 | フェイクと実装を同じコミットで直す |
+| テーブルを足す | 自トラックの番号帯で `migrations/NNN_<トラック>_*.sql` を追加 | 適用済みのファイルは書き換えない |
+
+## 7. テスト対応表
+
+| テスト | 守るもの |
+|---|---|
+| `tests/unit/t0/test_contracts_smoke.py` | フェイク構成で全 API が応答する、エラー形式 `{code, message}`、マイグレーションの順序と冪等性 |
+
+## 8. 落とし穴
+
+- `ModelStore.list` は組み込みの `list` と名前が衝突するため、型注釈は `builtins.list` を使う
+- ルーターは `APIRouter(prefix="/api", generate_unique_id_function=unique_id)` で作る。operationId が関数名になり、フロントの生成型名に使われるため、関数名を変えるとフロントが壊れる
+- torch と transformers は依存グループ `ml`。関数の中で遅延 import し、GPU のない CI（`uv sync --no-group ml`）でも単体テストが通るようにする
+- `docs/samples/` は手書きではなく `collect_samples()` が実際の応答から作る。API を変えたら再生成する
+- `FakePredictionStore` は Reader と Writer を兼ねる。同じ実体を Container の両方に入れる
+- `PUT /api/settings` の本文は `SettingsBody`（`settings` で包まない）。応答は `{settings, config_path, warnings, requires_reextract}`
+
+## 9. 調べ方
+
+- 節の位置：`rg -n "^##" dev/docs/codebase_overview.md`
+- バックエンドの検査：`cd backend && uv run ruff check . && uv run mypy app && uv run pytest`
+- 起動（フェイク構成）：`cd backend && uv run uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8765`
+
+## 10. 更新ルール
+
+- ファイル・クラスの追加・削除・改名、処理の流れ・スレッド規約・永続化の変更、改修レシピの手順、テストの追加をしたら、同じコミットでこの文書を直す
+- 見出しを変えたら冒頭の目次も直す。行番号は書かない
+- 実装と食い違ったら実装を正とし、この文書を直す

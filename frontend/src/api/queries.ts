@@ -1,0 +1,46 @@
+import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { api, patchSettings } from './client';
+import type { InboxQuery, SettingsBody } from './types';
+
+export const qk = {
+  settings: ['settings'] as const,
+  tree: ['tree'] as const,
+  trainSummary: ['train-summary'] as const,
+  models: ['models'] as const,
+  model: (v: number) => ['models', v] as const,
+  inbox: ['inbox'] as const,
+  inboxList: (q: InboxQuery) => ['inbox', 'list', q] as const,
+  operations: ['operations'] as const,
+};
+
+// config.toml は手で編集され得るため、画面を開くたびに取得し直す。
+export const useSettings = () => useQuery({ queryKey: qk.settings, queryFn: api.getSettings, staleTime: 0, refetchOnMount: 'always' });
+export const useTree = () => useQuery({ queryKey: qk.tree, queryFn: api.getTree, staleTime: 0, refetchOnMount: 'always' });
+export const useTrainSummary = () => useQuery({ queryKey: qk.trainSummary, queryFn: api.getTrainSummary, staleTime: 0, refetchOnMount: 'always' });
+export const useModels = () => useQuery({ queryKey: qk.models, queryFn: api.listModels, staleTime: 0, refetchOnMount: 'always' });
+export const useModel = (version: number | null) =>
+  useQuery({ queryKey: qk.model(version ?? -1), queryFn: () => api.getModel(version as number), enabled: version !== null, placeholderData: keepPreviousData });
+
+export function useInboxList(q: Omit<InboxQuery, 'page'>, enabled = true) {
+  return useInfiniteQuery({
+    queryKey: qk.inboxList(q),
+    initialPageParam: 1,
+    queryFn: ({ pageParam }) => api.listInbox({ ...q, page: pageParam }),
+    getNextPageParam: (last) => (last.page * last.page_size < last.total ? last.page + 1 : undefined),
+    enabled,
+    staleTime: 0,
+    refetchOnMount: 'always',
+  });
+}
+
+export function useSaveSettings() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (mutate: (s: SettingsBody) => SettingsBody) => patchSettings(mutate),
+    onSuccess: (res) => {
+      qc.setQueryData(qk.settings, res);
+      void qc.invalidateQueries({ queryKey: qk.tree });
+      void qc.invalidateQueries({ queryKey: qk.trainSummary });
+    },
+  });
+}

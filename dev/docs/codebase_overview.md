@@ -70,6 +70,11 @@
 | `backend/app/export_openapi.py` | `openapi.json` と `docs/samples/` の生成 | T0 |
 | `backend/migrations/` | `NNN_<トラック>_<名前>.sql`。番号帯は T0a 8節 | 各トラック |
 | `backend/openapi.json` | フロントの型生成の元 | T0（生成物） |
+| `frontend/src/api/` | `client.ts`（fetch、`ApiError`、`patchSettings`）、`queries.ts`（TanStack Query）、`schema.d.ts`（`npm run gen:api` の生成物） | frontend |
+| `frontend/src/features/` | 画面（library、training、inbox、history、settings）。ツリーの連動は `library/treeLogic.ts`、受信箱の操作は `inbox/useInboxActions.ts` | frontend |
+| `frontend/src/hooks/useJob.ts` | ジョブ進捗の購読（SSE、切断時はポーリング） | frontend |
+| `frontend/src/mocks/` | `state.ts`（モックの状態とロジック。MSW に依存しない）、`handlers.ts`（MSW の薄い層） | frontend |
+| `frontend/e2e/` | Playwright（モック使用）の通しテスト | frontend |
 
 ## 4. 処理の流れ
 
@@ -102,6 +107,7 @@
 - API の関数は同期 `def`（FastAPI のスレッドプールで動く）
 - DB 接続は操作ごとに開く（`Database` が `check_same_thread=False`、WAL、`foreign_keys=ON` で開く）。接続をスレッド間で共有しない
 - `Database.transaction()` は `BEGIN IMMEDIATE`
+- フロントの受信箱は全ページを先に読み込み、描画だけを仮想化する（`@tanstack/react-virtual`）。選択とカーソルは DOM のフォーカスではなく ID で Zustand に持つ（仮想化で DOM が消えるため）
 - ジョブは kind を問わず `SqliteJobRunner` のワーカースレッド1本で直列に実行する（GPU を同時に使わないため）。`submit` は同じ kind が queued・running なら既存 ID を返す。進捗はメモリが正で、DB へは 1 秒に 1 回だけ書く。生成時に queued・running の行を failed（JOB_FAILED）にする
 - ジョブ関数は `ProgressFn` を呼ぶだけでよい。`AppError` はそのコード、他の例外は JOB_FAILED としてジョブに記録される
 - SSE（`GET /api/jobs/{id}/events`）だけは `async def`。`runner.get` をスレッド経由で 200ms 間隔に読み、終了状態を送って閉じる。SSE のルートで同期 DB を直接呼ばない
@@ -114,6 +120,7 @@
 | インターフェースを変える | `contracts/interfaces.py` → `fakes/` → 実装トラック → T0a 4節 | フェイクと実装を同じコミットで直す |
 | 前処理パラメータなど、特徴の署名に関わる設定を足す | `contracts/types.py` の `FeatureSignature` → `ml/features.py` の `signature()`・キャッシュ鍵 → `ml/model_store.py` の保存と `is_usable` | `tests/integration` の「設定変更で使用不可」を確認 |
 | 実装を差し替える | `main.build_container()`（実物）と、必要なら `build_fake_container()` | ルーターが要求ごとに組み立てるサービス（TD）と、Container の実体が同じ DB を見ること |
+| API の変更をフロントに反映する | `cd frontend && npm run gen:api` → `npm run typecheck` → `src/mocks/state.ts` のモック応答 | モックと実 API の両方で確かめる |
 | テーブルを足す | 自トラックの番号帯で `migrations/NNN_<トラック>_*.sql` を追加 | 適用済みのファイルは書き換えない |
 
 ## 7. テスト対応表
@@ -132,6 +139,8 @@
 | `tests/unit/td/test_inbox_images.py` | アップロード（連番・形式不一致・上限超過）、一覧の絞り込み、サムネイル |
 | `tests/unit/tc/test_tc.py` | 合成データでの正解率、サブフォルダが独立した候補になる、少数クラスの k 近傍法、unknown・mixed、再現性、版管理 |
 | `tests/integration/test_pipeline_e2e.py` | 除外 → 学習 → アップロード → 分類 → 保存 → 再学習、キャッシュの再利用、stale と再分類、版の切り替え、取り消し後の再分類、設定変更で使用不可、MODEL_NOT_READY、応答の型 |
+| `frontend/src/**/*.test.ts(x)` | ツリーのチェック連動、選択状態、キー割り当て、グリッド移動、保留率の目安 |
+| `frontend/e2e/flow.spec.ts` | 除外設定 → 学習 → アップロード → 分類 → 保存 → 取り消し（モック） |
 | `tests/unit/ta/test_app.py` | SSE の途中接続と終了、エラー形式、静的配信 |
 
 ## 8. 落とし穴
@@ -180,11 +189,19 @@
 - `DINO_SEPARATOR_FAKE_FEATURES=1` の特徴・分類器は `model_id=fake:color` で区別されるが、同じ `data_dir` を共有する
 - このマシンは CUDA が使えるため、`uv run pytest` を `-m "not gpu"` なしで実行すると GPU テストが走る（重みのダウンロードを伴う）
 
+- フロントの設定 API は全置換なので、常に `patchSettings`（GET → 変更 → PUT）を使う。除外設定は `PUT /api/library/exclusions` と `settings.training.excluded` の両方に現れるため、保存後は settings と tree の両方のキャッシュを無効にする
+- 配色は設定 API にだけ保存する（`ThemeSync`、`ThemeToggle`）。ブラウザの localStorage に保存しない（モックだけは `mock:config.toml` に写す）
+- ホットキーは入力欄・モーダル・ボタンにフォーカスがあるあいだ止める。Ctrl+Z は実行中の操作の結果（操作 ID）が揃うまで待つ
+- モックは `VITE_USE_MOCK=1` のときだけ動的 import され、本番ビルドには入らない（`public/mockServiceWorker.js` だけは dist に入るが、モック無効時は動かない）。モックの状態はページの再読み込みで初期化される
+- ルートの `.gitignore` に `data/` があるため、フロントに `data` という名前のフォルダを作らない
+- TypeScript は typescript-eslint の対応に合わせて `~5.9` に固定している
+
 ## 9. 調べ方
 
 - 節の位置：`rg -n "^##" dev/docs/codebase_overview.md`
 - バックエンドの検査：`cd backend && uv run ruff check . && uv run mypy app && uv run pytest -m "not gpu"`
 - 起動：`cd backend && uv run dino-separator`（config.toml は `DINO_SEPARATOR_CONFIG` か起動フォルダ直下）。GPU なしの確認は `DINO_SEPARATOR_FAKE_FEATURES=1` を付ける
+- フロントの検査：`cd frontend && npm run lint && npm run typecheck && npm test && npm run build`、E2E は `npm run test:e2e`
 - `openapi.json` とサンプルの再生成：`cd backend && uv run python -m app.export_openapi`（一時フォルダ内で完結する）
 
 ## 10. 更新ルール

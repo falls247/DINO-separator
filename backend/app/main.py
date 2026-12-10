@@ -16,6 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api import (
+    ERROR_RESPONSES,
     classify,
     images,
     inbox,
@@ -200,7 +201,7 @@ def create_app(container: Container | None = None, static_dir: Path | None = Non
             allow_headers=["*"],
         )
     for module in (settings, jobs, models, library, inbox, items, images, train, classify):
-        app.include_router(module.router)
+        app.include_router(module.router, responses=ERROR_RESPONSES)
     dist = static_dir if static_dir is not None else DEFAULT_STATIC_DIR
     if (dist / "index.html").is_file():
         _install_static(app, dist)

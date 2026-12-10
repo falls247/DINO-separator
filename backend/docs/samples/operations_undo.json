@@ -1,16 +1,16 @@
 {
   "operation": {
-    "id": "op_ca420e6ed73043ba",
-    "created_at": "2026-12-10T07:39:36.636047Z",
+    "id": "op_dffcb396ef3544d1",
+    "created_at": "2026-12-10T07:51:02.368507Z",
     "type": "save",
-    "item_id": "itm_0211900f034e4429",
+    "item_id": "itm_0d3586cda0fd4981",
     "filename": "a.png",
     "src_filename": "a.png",
     "dest_area": "library",
     "dest_path": "分類対象A/サブX/a.png",
     "undone": true,
-    "undone_at": "2026-12-10T07:39:36.675227Z"
+    "undone_at": "2026-12-10T07:51:02.732191Z"
   },
-  "item_id": "itm_0211900f034e4429",
+  "item_id": "itm_0d3586cda0fd4981",
   "restored_filename": "a.png"
 }

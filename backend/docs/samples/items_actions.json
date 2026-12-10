@@ -1,15 +1,15 @@
 {
   "results": [
     {
-      "item_id": "itm_0211900f034e4429",
+      "item_id": "itm_0d3586cda0fd4981",
       "ok": true,
-      "operation_id": "op_ca420e6ed73043ba",
+      "operation_id": "op_dffcb396ef3544d1",
       "dest_path": "分類対象A/サブX/a.png",
       "code": null,
       "message": null
     },
     {
-      "item_id": "itm_f686fefcf5d8473f",
+      "item_id": "itm_c14944753bbe4191",
       "ok": true,
       "operation_id": null,
       "dest_path": null,
@@ -17,9 +17,9 @@
       "message": null
     },
     {
-      "item_id": "itm_d7148370c55949cd",
+      "item_id": "itm_7948748f025840e1",
       "ok": true,
-      "operation_id": "op_02f67377485b4209",
+      "operation_id": "op_2664a20a4c644af5",
       "dest_path": "in1.png",
       "code": null,
       "message": null

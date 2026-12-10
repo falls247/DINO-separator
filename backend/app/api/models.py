@@ -1,4 +1,4 @@
-"""モデル版 API（所有 TC）。T0 時点は ModelStore（フェイク）を読むだけ。"""
+"""モデル版 API（所有 TC）。一覧・詳細・切り替え。切り替えで使用中が変わったら予測結果を無効化する。"""
 
 from __future__ import annotations
 
@@ -49,6 +49,8 @@ def list_models(store: ModelStore = Depends(get_model_store)) -> list[ModelSumma
 @router.get("/models/{version}", response_model=ModelDetail)
 def read_model(version: int, store: ModelStore = Depends(get_model_store)) -> ModelDetail:
     b = _get(store, version)
+    if not b.metrics:
+        raise AppError("MODEL_NOT_READY", f"metrics of model {version} are missing")
     return ModelDetail.model_validate(
         {
             **_summary_fields(store, b),

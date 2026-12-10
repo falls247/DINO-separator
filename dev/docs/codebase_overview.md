@@ -23,6 +23,7 @@
 | `SOW-backend/T0a-contract-decisions.md` | 契約の補足決定（型、インターフェース、API の JSON 形、状態遷移） | インターフェースや API を変えるとき。他の SOW より優先 |
 | `SOW-backend/T*.md` | トラック別の作業範囲と受け入れ基準 | そのトラックを改修するとき |
 | `SOW-frontend.md` | 画面と操作の要件 | フロントを改修するとき |
+| `measurements.md` | 非機能要件の計測値、検証事項 V1〜V5 の状況 | 既定値や性能目標を見直すとき |
 
 ## 1. 位置づけ
 

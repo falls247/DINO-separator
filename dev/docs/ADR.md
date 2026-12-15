@@ -83,7 +83,7 @@
 **決定**
 - モデル：`facebook/dinov3-vitl16-pretrain-lvd1689m`（ViT = Vision Transformer、パッチサイズ16）
 - 読み込み：Hugging Face Transformers（4.56.0 以上）の `AutoModel`
-- バックボーンは学習しない（凍結）。半精度（fp16）で推論する
+- バックボーンは学習しない（凍結）。CUDA では bfloat16 で推論する（bf16 に対応しない GPU では float32）。2026-12-15 改訂：当初は fp16 としていた（下記「改訂の記録」）
 - モデル ID は設定値とし、ViT-B/16 などへ差し替え可能にする
 
 **理由**
@@ -99,6 +99,13 @@
 **影響**
 - 重みは Hugging Face 上で利用申請（DINOv3 License への同意）が必要。初回セットアップ手順に含める
 - ライセンス条件の確認は利用者側の責任で行う
+- 重みはローカルのフォルダから読むこともできる（`extractor.model_path`。`SOW-backend/T0a-contract-decisions.md` 10節）
+
+**改訂の記録（2026-12-15）**
+- 実際の重み（`facebook/dinov3-vitl16-pretrain-lvd1689m`）を fp16 で推論すると、出力（last_hidden_state）がすべて NaN になった。同じ入力で bf16 と fp32 は有限で、最大の絶対値は bf16 で 15.69、fp32 で 15.65 とほぼ一致した
+- 推定される原因：DINOv3 ViT-L の中間の活性値が fp16 の表現範囲（最大 65504）を超える
+- bf16 は fp16 と同じメモリ量で、指数部が fp32 と同じ幅を持つため溢れない。RTX 40 系は bf16 に対応する
+- 特徴に NaN・Inf が含まれる画像は、抽出の失敗として扱い、キャッシュに書かない
 
 ---
 

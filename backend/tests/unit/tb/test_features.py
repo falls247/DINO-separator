@@ -112,3 +112,20 @@ def test_atomic_write_and_prune(tmp_path: Path, settings: FakeSettings, db: Data
     assert prune(db, settings.data_dir, "new/model") == {"rows": 2, "files": 2, "tmp": 1}
     assert main(["prune", "--data-dir", str(settings.data_dir), "--model-id", "new/model"]) == 0
     assert store.has(refs[0].sha256)
+
+
+def test_nonfinite_features_fail_and_are_not_cached(
+    tmp_path: Path, settings: FakeSettings, db: Database
+) -> None:
+    class NanExtractor(DummyExtractor):
+        def embed(self, batch: np.ndarray) -> np.ndarray:
+            out = super().embed(batch)
+            out[batch.reshape(len(batch), -1).mean(axis=1) > 0.9] = np.nan  # 白い画像・タイル
+            return out
+
+    refs = _imgs(tmp_path)
+    refs.append(make_ref(tmp_path / "in", "white.png", Image.new("RGB", (600, 600), "white")))
+    store = CachedFeatureStore(settings, db, NanExtractor())
+    res = store.get_or_compute(refs)
+    assert set(res.failures) == {"white.png"} and "NaN" in res.failures["white.png"]
+    assert len(res.features) == 4 and not store.has("white.png")

@@ -67,3 +67,13 @@ def test_identity_and_store_with_local_model(tmp_path: Path) -> None:
     res = store.get_or_compute([ImageRef("a", p)])
     assert not res.failures and res.features["a"].global_vec.shape == (2 * _mod.HIDDEN,)
     assert store.has("a")
+
+
+@pytest.mark.parametrize(
+    ("device", "bf16", "expected"),
+    [("cuda", True, "bfloat16"), ("cuda", False, "float32"), ("cpu", True, "float32"), ("cuda:0", True, "bfloat16")],
+)
+def test_pick_dtype(device: str, bf16: bool, expected: str) -> None:
+    from app.ml.extractor import pick_dtype
+
+    assert str(pick_dtype(device, bf16)) == f"torch.{expected}"

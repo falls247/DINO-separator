@@ -56,6 +56,15 @@ def _explain_load_error(model_id: str, exc: BaseException) -> str:
     return f"モデル '{model_id}' を読み込めない: {type(exc).__name__}: {str(exc)[:200]}"
 
 
+def pick_dtype(device: str, bf16_supported: bool) -> Any:
+    """CUDA で bf16 が使えれば bfloat16、それ以外は float32。fp16 は使わない（ViT-L で活性値が溢れ NaN になる）。"""
+    import torch
+
+    if device.startswith("cuda") and bf16_supported:
+        return torch.bfloat16
+    return torch.float32
+
+
 def _check_local_dir(path: Path) -> None:
     if not path.is_dir():
         raise ModelLoadError(f"モデルのフォルダが見つからない（ドライブ未接続の可能性）: {path}")
@@ -71,7 +80,7 @@ class DinoExtractor:
     """DINOv3 を AutoModel で読む。初回利用時に読み込み、プロセス内で保持する。
 
     出力は [CLS, レジスタートークン, パッチ...] のうち CLS とパッチ平均（レジスターを除く）を連結して L2 正規化。
-    CUDA があれば fp16、なければ fp32。
+    CUDA で bf16 対応なら bf16、それ以外は fp32（fp16 は溢れるため使わない）。
     """
 
     def __init__(
@@ -94,7 +103,7 @@ class DinoExtractor:
         from transformers import AutoImageProcessor, AutoModel
 
         device = self._device or ("cuda" if torch.cuda.is_available() else "cpu")
-        dtype = torch.float16 if device.startswith("cuda") else torch.float32
+        dtype = pick_dtype(device, torch.cuda.is_bf16_supported() if device.startswith("cuda") else False)
         src: str = self.model_id
         local = self.model_path is not None
         if self.model_path is not None:

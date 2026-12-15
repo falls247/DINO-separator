@@ -26,7 +26,7 @@ from app.ml.extractor import DinoExtractor, Extractor, ExtractorOOM
 from app.ml.preprocess import build_views, load_image
 from app.store.db import Database
 
-PREPROCESS_VERSION = 1
+PREPROCESS_VERSION = 2  # 2: CUDA の推論を fp16 から bf16 に変更（fp16 は DINOv3 で NaN になる）
 FEATURES_DIR = "features"
 
 
@@ -194,6 +194,9 @@ class CachedFeatureStore:
                 continue
             g = vecs[sha][0].astype(np.float32)
             n = len(views) - 1
+            if not all(np.isfinite(vecs[sha][i]).all() for i in range(n + 1)):
+                failures[sha] = "特徴に NaN/Inf が含まれる"
+                continue
             t = (
                 np.stack([vecs[sha][i] for i in range(1, n + 1)]).astype(np.float32)
                 if n

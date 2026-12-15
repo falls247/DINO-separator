@@ -5,7 +5,8 @@
   "progress": {
     "done": 1,
     "total": 1,
-    "phase": "evaluate"
+    "phase": "evaluate",
+    "detail": null
   },
   "error": null,
   "result": {

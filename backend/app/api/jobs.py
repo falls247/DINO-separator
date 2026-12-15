@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from collections.abc import AsyncIterator
 
 import anyio.to_thread
@@ -10,7 +11,7 @@ from fastapi import APIRouter, Depends
 from sse_starlette.sse import EventSourceResponse
 
 from app.api import unique_id
-from app.contracts.api_models import JobError, JobProgress, JobResponse
+from app.contracts.api_models import JobError, JobProgress, JobProgressDetail, JobResponse
 from app.contracts.errors import AppError
 from app.contracts.interfaces import JobRunner
 from app.contracts.types import JobInfo
@@ -25,7 +26,16 @@ def job_to_response(job: JobInfo) -> JobResponse:
             "id": job.id,
             "kind": job.kind,
             "state": job.state,
-            "progress": JobProgress(done=job.done, total=job.total, phase=job.phase),
+            "progress": JobProgress(
+                done=job.done,
+                total=job.total,
+                phase=job.phase,
+                detail=(
+                    JobProgressDetail.model_validate(dataclasses.asdict(job.detail))
+                    if job.detail is not None
+                    else None
+                ),
+            ),
             "error": JobError.model_validate(job.error) if job.error else None,
             "result": job.result,
             "created_at": job.created_at,

@@ -78,6 +78,11 @@ export function LibraryPage() {
                 <Stat label="振り分け先" value={totals.destinations} />
                 <Stat label="画像" value={totals.images} unit="枚" />
               </dl>
+              {(data.summary.n_unhashed ?? 0) > 0 && (
+                <p className="mt-3 text-xs text-muted" data-testid="n-unhashed">
+                  ハッシュ未計算：{(data.summary.n_unhashed ?? 0).toLocaleString()} 枚（学習の開始時に計算する。大きなライブラリでは時間がかかる）
+                </p>
+              )}
               <p className="mt-3 text-xs text-muted">
                 保存後、<Link to="/training" className="text-accent underline">学習</Link>画面で再学習する。
               </p>

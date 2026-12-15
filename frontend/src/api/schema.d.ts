@@ -601,6 +601,48 @@ export interface components {
             total: number;
             /** Phase */
             phase?: ("scan" | "extract" | "fit" | "evaluate" | "predict") | null;
+            detail?: components["schemas"]["JobProgressDetail"] | null;
+        };
+        /**
+         * JobProgressDetail
+         * @description 進捗の内訳（types.ProgressDetail と同じ項目）。実行中だけ返す。
+         */
+        JobProgressDetail: {
+            /** Stage */
+            stage?: ("listing" | "hashing") | null;
+            /** Todo */
+            todo?: number | null;
+            /**
+             * Computed
+             * @default 0
+             */
+            computed: number;
+            /**
+             * Cached
+             * @default 0
+             */
+            cached: number;
+            /**
+             * Failed
+             * @default 0
+             */
+            failed: number;
+            /**
+             * Bytes Done
+             * @default 0
+             */
+            bytes_done: number;
+            /**
+             * Bytes Total
+             * @default 0
+             */
+            bytes_total: number;
+            /** Rate */
+            rate?: number | null;
+            /** Rate Unit */
+            rate_unit?: ("bytes" | "items") | null;
+            /** Eta S */
+            eta_s?: number | null;
         };
         /** JobResponse */
         JobResponse: {
@@ -649,6 +691,11 @@ export interface components {
             n_destinations: number;
             /** N Images */
             n_images: number;
+            /**
+             * N Unhashed
+             * @default 0
+             */
+            n_unhashed: number;
         };
         /** ModelDetail */
         ModelDetail: {

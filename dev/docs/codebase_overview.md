@@ -75,6 +75,7 @@
 | `frontend/src/api/` | `client.ts`（fetch、`ApiError`、`patchSettings`）、`queries.ts`（TanStack Query）、`schema.d.ts`（`npm run gen:api` の生成物） | frontend |
 | `frontend/src/features/` | 画面（library、training、inbox、history、settings）。ツリーの連動は `library/treeLogic.ts`、受信箱の操作は `inbox/useInboxActions.ts`、設定画面の対象外フォルダ欄は `settings/ExclusionsField.tsx` | frontend |
 | `frontend/src/hooks/useJob.ts` | ジョブ進捗の購読（SSE、切断時はポーリング） | frontend |
+| `frontend/src/components/jobProgress.ts` | 進捗の内訳（件数・バイト数・速度・残り時間）の表示文。学習画面の `ProgressFacts` が使う | frontend |
 | `frontend/src/mocks/` | `state.ts`（モックの状態とロジック。MSW に依存しない）、`handlers.ts`（MSW の薄い層） | frontend |
 | `frontend/e2e/` | Playwright（モック使用）の通しテスト | frontend |
 | `frontend/e2e-real/`、`playwright.real.config.ts`、`scripts/e2e-real.mjs`、`scripts/make-test-data.mjs` | 実バックエンドでの E2E（テストデータ生成、バックエンドと Vite の起動・停止、再起動後の永続化と静的配信の確認） | frontend |
@@ -83,7 +84,7 @@
 
 **学習**
 1. `POST /api/train`（`api.train.start_train`）が `pipeline.jobs.make_train_job` のジョブを `JobRunner.submit("train")` に渡す
-2. ジョブ：`LibraryIndex.training_samples(on_progress)`（毎回再走査。未計算の画像のハッシュを計算する。phase=scan）→ `FeatureStore.get_or_compute`（phase=extract）→ 特徴を取れた画像だけで `Trainer.fit`（fit・evaluate）
+2. ジョブ：`LibraryIndex.training_samples(on_progress)`（毎回再走査。未計算の画像のハッシュを計算する。phase=scan。内訳の stage は listing（stat して一覧作成。total=0）→ hashing（total はハッシュが必要な枚数。計算済みは cached）。最後は必ず done == total）→ `FeatureStore.get_or_compute`（phase=extract）→ 特徴を取れた画像だけで `Trainer.fit`（fit・evaluate）
 3. `ModelStore.save` → `activate(新しい版)` → `PredictionWriter.invalidate_all()`。この順序は固定
 4. result は `{model_version, n_images, n_failed, failures[≤100]}`。failures の path は正解ルートからの相対パス
 - 学習前の要約は `GET /api/train/summary`（`build_train_summary`）。`LibraryIndex.summary()` だけを使い、ハッシュを計算しない。未計算の画像は `n_uncached` に数える。`n_new_since_last` は前回の枚数との差による近似
@@ -112,7 +113,7 @@
 - `Database.transaction()` は `BEGIN IMMEDIATE`
 - フロントの受信箱は全ページを先に読み込み、描画だけを仮想化する（`@tanstack/react-virtual`）。選択とカーソルは DOM のフォーカスではなく ID で Zustand に持つ（仮想化で DOM が消えるため）
 - ジョブは kind を問わず `SqliteJobRunner` のワーカースレッド1本で直列に実行する（GPU を同時に使わないため）。`submit` は同じ kind が queued・running なら既存 ID を返す。進捗はメモリが正で、DB へは 1 秒に 1 回だけ書く。生成時に queued・running の行を failed（JOB_FAILED）にする
-- ジョブ関数は `ProgressFn` を呼ぶだけでよい。`AppError` はそのコード、他の例外は JOB_FAILED としてジョブに記録される
+- ジョブ関数は `ProgressFn` を呼ぶだけでよい。内訳（`ProgressDetail`）は任意で、速度・残り時間は `SqliteJobRunner` の `_RateMeter` が直近 `RATE_WINDOW_SEC` 秒から出す（量が増え始めてから測るので、モデルの読み込みは入らない。基準（bytes・todo・done）が変わるか量が減ると測り直す）。内訳はメモリだけに持ち、DB に書かない。`AppError` はそのコード、他の例外は JOB_FAILED としてジョブに記録される
 - SSE（`GET /api/jobs/{id}/events`）だけは `async def`。`runner.get` をスレッド経由で 200ms 間隔に読み、終了状態を送って閉じる。SSE のルートで同期 DB を直接呼ばない
 
 ## 6. 改修レシピ
@@ -133,17 +134,17 @@
 | `tests/unit/t0/test_contracts_smoke.py` | フェイク構成で全 API が応答する、エラー形式 `{code, message}`、マイグレーションの順序と冪等性 |
 | `tests/unit/ta/test_config.py` | config.toml のコメント保持、手編集の反映、不正時の起動停止、.bak、PUT の検証、設定 API からの除外の変更と拒否（隠しフォルダ・temp） |
 | `tests/unit/ta/test_paths.py` | `..`・絶対パス・Windows 形式・シンボリックリンクによる脱出の拒否、フォルダ名の検証 |
-| `tests/unit/ta/test_jobs.py` | 直列実行、失敗の記録、再起動時の後始末、重複投入 |
+| `tests/unit/ta/test_jobs.py` | 直列実行、失敗の記録、再起動時の後始末、重複投入、速度・残り時間（立ち上がりとキャッシュ済みを除く） |
 | `tests/unit/tb/test_preprocess.py` | 縦長・横長・正方形・極端な比率・小画像・透過・白黒・EXIF で、16 の倍数と比率の維持、タイルの被覆 |
 | `tests/unit/tb/test_features.py` | 2回目に計算しない、署名やパラメータ変更で再計算、移動・改名で再計算しない、OOM と壊れた画像で止まらない |
 | `tests/unit/tb/test_local_model.py` | パス指定の読み込み（小さな DINOv3 を CPU で）、次元と L2 正規化、前処理設定なしの既定値、フォルダ・config・重みがない場合のエラー、識別子とキャッシュ |
 | `tests/unit/tb/test_dino_gpu.py`（gpu） | 実モデルの出力が L2 正規化され、同じ画像で同じ結果になる |
 | `tests/unit/td/test_files_safety.py` | 上書きしない・連番、範囲外の保存先の拒否、別ドライブ移動、取り消しの正常系と失敗系、削除箇所が1つだけであること |
-| `tests/unit/td/test_library.py` | 走査（多階層・壊れた画像・隠しファイル・日本語名）、除外の継承、該当なし保存先の除外、保存した画像が次の学習用サンプルに入る、中断した走査のハッシュが残る、同時の走査で二重に計算しない、ツリー・要約がファイルを開かずロックで待たない、phase=scan の進捗、正解ルートを切り替えて戻してもハッシュを再計算しない、除外フォルダの中身を学習の走査で読まない（ツリーには出る） |
+| `tests/unit/td/test_library.py` | 走査（多階層・壊れた画像・隠しファイル・日本語名）、除外の継承、該当なし保存先の除外、保存した画像が次の学習用サンプルに入る、中断した走査のハッシュが残る、同時の走査で二重に計算しない、ツリー・要約がファイルを開かずロックで待たない、phase=scan の進捗、正解ルートを切り替えて戻してもハッシュを再計算しない、除外フォルダの中身を学習の走査で読まない（ツリーには出る）、走査の進捗（一覧作成 → ハッシュ計算、最後に done == total、計算済み・失敗・バイト数） |
 | `tests/unit/td/test_inbox_images.py` | アップロード（連番・形式不一致・上限超過）、一覧の絞り込み、サムネイル |
 | `tests/unit/tc/test_tc.py` | 合成データでの正解率、サブフォルダが独立した候補になる、少数クラスの k 近傍法、unknown・mixed、再現性、版管理 |
 | `tests/integration/test_pipeline_e2e.py` | 除外 → 学習 → アップロード → 分類 → 保存 → 再学習、キャッシュの再利用、stale と再分類、版の切り替え、取り消し後の再分類、設定変更で使用不可、MODEL_NOT_READY、応答の型 |
-| `frontend/src/**/*.test.ts(x)` | 設定画面の対象外フォルダ欄の追加・削除、ツリーのチェック連動、選択状態、キー割り当て、グリッド移動、保留率の目安、設定エラーの分解 |
+| `frontend/src/**/*.test.ts(x)` | 設定画面の対象外フォルダ欄の追加・削除、進捗の内訳の表示文、ツリーのチェック連動、選択状態、キー割り当て、グリッド移動、保留率の目安、設定エラーの分解 |
 | `frontend/e2e/flow.spec.ts` | 除外設定 → 学習 → アップロード → 分類 → 保存 → 取り消し（モック） |
 | `frontend/e2e-real/flow.spec.ts` | 実バックエンドで、上の流れに加えて該当なし保存と取り消し、ファイルが実際に移動・復元されること |
 | `frontend/e2e-real/persist.spec.ts` | バックエンドの再起動後も配色・除外・該当なし保存先が config.toml に残り、`/` の静的配信で画面に反映される |
@@ -190,6 +191,7 @@
 - temp は正解ルートの配下に置いてよい。`LibraryStore.scan` は temp の中に入らないので、temp の画像は学習・ツリー・候補・枚数に出ない（T0a 11節）。temp の中にはフォルダを作れず、temp への保存も拒否する
 - 走査はシンボリックリンクを辿らず、隠しファイル・隠しフォルダを除く。フォルダ作成は親が無ければ NOT_FOUND（上位を作らない）
 - 走査は2種類。軽い走査（`scan()`。ツリー・`summary`）はフォルダを `WALK_WORKERS` 本で並列に列挙するだけで、ファイルを開かず stat もしない（9P 越しの E: で 9.6 万枚が stat ありで 98 秒、なしで 15 秒、8 並列で 4 秒）。sha256 は images テーブルの値をパスで引く。重い走査（`scan(hash_missing=True)`。`training_samples` だけ）は stat して未計算・変更済みの画像のハッシュを計算する（初回は大きなライブラリで数十分）。重い走査は除外フォルダと正解ルート内の該当なし保存先に入らない（`_walk(skip=...)`。ファイルを読まない）。軽い走査は除外フォルダも列挙する（ツリーで除外を外せるように）。HTTP 要求の中で重い走査を呼ばない
+- `ProgressFn` の引数は位置専用の Protocol。ラッパーを書くときは4番目の `detail` を受けて渡す（3引数の関数を渡すと、内訳を送る側で TypeError になる。mypy は app だけを見るので、テストのラムダは `lambda *a:` などにする）
 - 軽い走査では、壊れた画像も拡張子で数え（`unreadable` に出るのはフォルダの読み込み失敗だけ）、重複の警告はハッシュ計算済みの画像だけで判定する。壊れた画像は学習時に外れる
 - 重い走査は、計算したハッシュを `FLUSH_EVERY` 件か `FLUSH_SECONDS` 秒ごとに images へ書く。中断しても次は続きから計算する。消えた画像の行を消すのは最後まで終えたときだけで、消すのは今の正解ルートの配下の行だけ（`_stale_rows`。配下の判定は `Path.is_relative_to`）。正解ルートの外の行と、入らなかったフォルダ（除外・該当なし保存先）の行は残すので、正解ルートを戻したり除外を外したりしても再計算しない。代わりに images には古い正解ルートの行が溜まり、`_walk` が毎回全行を読む。重い走査だけをモジュールの `_SCAN_LOCK` で直列化する（`LibraryStore` は要求ごとに作られるため）。軽い走査はロックを取らないので、学習中もツリーが開ける
 

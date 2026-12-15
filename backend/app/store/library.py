@@ -10,7 +10,7 @@ import os
 import threading
 import time
 from collections import Counter
-from collections.abc import Sequence, Set
+from collections.abc import Callable, Sequence, Set
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -28,6 +28,7 @@ from app.contracts.types import (
     ImageRef,
     LibrarySummary,
     LibraryWarning,
+    ProgressDetail,
     ProgressFn,
     TrainingSample,
 )
@@ -42,6 +43,8 @@ FLUSH_EVERY = 200
 FLUSH_SECONDS = 5.0
 # フォルダ列挙の並列数（実測：9.6 万ファイルで 1 本 15 秒、8 本 4 秒）
 WALK_WORKERS = 8
+# 走査の進捗を報告する間隔（秒）。最初と最後は必ず報告する
+REPORT_SECONDS = 0.5
 
 _UPSERT_SQL = (
     "INSERT INTO images(path, sha256, size_bytes, mtime_ns, width, height) "
@@ -153,10 +156,16 @@ class LibraryStore:
         with _SCAN_LOCK:  # 重い走査だけ直列化する（軽い走査をハッシュ計算の後ろで待たせない）
             return self._hash_scan(on_progress)
 
-    def _walk(self, *, with_stat: bool, skip: frozenset[str] = frozenset()) -> LibraryScan:
+    def _walk(
+        self,
+        *,
+        with_stat: bool,
+        skip: frozenset[str] = frozenset(),
+        on_found: Callable[[int], None] | None = None,
+    ) -> LibraryScan:
         """フォルダを並列に列挙する（9P などの遅いファイルシステムでは往復の待ちが支配的なため）。
 
-        skip（正解ルートからの相対パス）の配下には入らない。
+        skip（正解ルートからの相対パス）の配下には入らない。on_found には見つけた画像数の累計を渡す。
         """
         root = self._root()
         result = LibraryScan()
@@ -216,6 +225,8 @@ class LibraryStore:
                         if hit is not None and (hit[1], hit[2]) != (st.st_size, st.st_mtime_ns):
                             sha = None  # 内容が変わった可能性がある
                     result.images.append(ScannedImage(path, rel, sha))
+                if on_found is not None:
+                    on_found(len(result.images))
         result.folders.sort()
         result.images.sort(key=lambda i: (i.rel_dir, i.abs_path.name))
         return result
@@ -231,33 +242,62 @@ class LibraryStore:
         root = self._root()
         unknown = self._unknown_rel(root)
         skip = frozenset(self.excluded_set() | ({unknown} if unknown is not None else set()))
-        scan = self._walk(with_stat=True, skip=skip)
+        report = on_progress or (lambda *_: None)
+        # 1段目：stat して一覧を作る（全体の量はここが終わるまで分からない。total は 0）
+        listing = ProgressDetail(stage="listing")
+        report(0, 0, "scan", listing)
+        last_report = time.monotonic()
+
+        def found(n: int) -> None:
+            nonlocal last_report
+            now = time.monotonic()
+            if now - last_report >= REPORT_SECONDS:
+                report(n, 0, "scan", listing)
+                last_report = now
+
+        scan = self._walk(with_stat=True, skip=skip, on_found=found)
+        # 2段目：ハッシュが必要な画像だけを読む。計算済みの画像は cached に数え、total・バイト数に入れない
         todo = [i for i in scan.images if i.sha256 is None]
         total = len(todo)
-        if on_progress is not None:
-            on_progress(0, total, "scan")
+        n_cached = len(scan.images) - total
+        bytes_total = sum(scan.stats[str(i.abs_path)][0] for i in todo)
+        bytes_done = 0
+
+        def detail() -> ProgressDetail:
+            return ProgressDetail(
+                stage="hashing",
+                todo=total,
+                computed=len(hashed),
+                cached=n_cached,
+                failed=len(failed),
+                bytes_done=bytes_done,
+                bytes_total=bytes_total,
+            )
+
         hashed: dict[str, str] = {}
         failed: set[str] = set()
+        report(0, total, "scan", detail())
         upserts: list[tuple[str, str, int, int, int, int]] = []
         last_flush = last_report = time.monotonic()
         for n, img in enumerate(todo, 1):
             key = str(img.abs_path)
             size, mtime = scan.stats[key]
+            bytes_done += size
             try:
                 header = read_image_header(img.abs_path)
                 sha = sha256_file(img.abs_path)
             except (ValueError, OSError) as e:
                 scan.unreadable.append((f"{img.rel_dir}/{img.abs_path.name}", str(e)))
                 failed.add(key)
-                continue
-            hashed[key] = sha
-            upserts.append((key, sha, size, mtime, header.width, header.height))
+            else:
+                hashed[key] = sha
+                upserts.append((key, sha, size, mtime, header.width, header.height))
             now = time.monotonic()
             if len(upserts) >= FLUSH_EVERY or now - last_flush >= FLUSH_SECONDS:
                 self._flush(upserts)
                 last_flush = now
-            if on_progress is not None and (now - last_report >= 0.5 or n == total):
-                on_progress(n, total, "scan")
+            if now - last_report >= REPORT_SECONDS:
+                report(n, total, "scan", detail())
                 last_report = now
         # 消えた画像の行は、走査を最後まで終えたときだけ消す（途中で止まった走査では判断できない）
         # 入らなかったフォルダの行は残す（除外を外したときに再計算しない）
@@ -270,8 +310,7 @@ class LibraryStore:
             for i in scan.images
             if str(i.abs_path) not in failed
         ]
-        if on_progress is not None and total == 0:
-            on_progress(0, 0, "scan")
+        report(total, total, "scan", detail())  # 最後は必ず done == total で終える
         return scan
 
     # -------------------------------------------------------------- 除外
@@ -408,6 +447,7 @@ class LibraryStore:
                 n_targets=summary.n_targets,
                 n_destinations=summary.n_destinations,
                 n_images=summary.n_images,
+                n_unhashed=summary.n_unhashed,
             ),
             unreadable=[UnreadableImage(path=p, reason=r) for p, r in scan.unreadable],
         )

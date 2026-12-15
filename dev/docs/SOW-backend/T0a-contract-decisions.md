@@ -57,8 +57,25 @@ class ModelBundle:
     n_images: int
     created_at: datetime                 # UTC
 
+@dataclass(frozen=True)
+class ProgressDetail:                    # 進捗の内訳（任意）。件数は done と同じ単位で done = computed + cached + failed
+    stage: Literal["listing", "hashing"] | None = None   # scan だけ。listing のあいだ total は 0（未確定）
+    todo: int | None = None              # 計算が必要な件数（キャッシュ済みを除く）。未確定なら None
+    computed: int = 0
+    cached: int = 0                      # scan：ハッシュ計算済み、extract：特徴キャッシュ済み
+    failed: int = 0
+    bytes_done: int = 0                  # scan：ハッシュが必要な画像のバイト数
+    bytes_total: int = 0
+    rate: float | None = None            # 以下3つは JobRunner が直近の区間から埋める。呼ぶ側は埋めない
+    rate_unit: Literal["bytes", "items"] | None = None
+    eta_s: float | None = None
+
+class ProgressFn(Protocol):              # 引数は位置専用。3引数で呼んでもよい
+    def __call__(self, done: int, total: int, phase: str, detail: ProgressDetail | None = None, /) -> None: ...
+
 JobFn = Callable[[ProgressFn], dict[str, Any] | None]   # 戻り値はジョブの result に入る
 ```
+- `JobInfo.detail`（`ProgressDetail | None`）はメモリだけに持つ。DB には書かず、終了後の取得では null
 
 ## 4. インターフェースの確定版（`app/contracts/interfaces.py`、すべて `typing.Protocol`）
 
@@ -125,7 +142,7 @@ ADR-008 の一覧に、次を加える。
 { "root": { "path": "", "name": "", "direct_count": 0, "total_count": 1520,
             "excluded": false, "excluded_by_parent": false, "is_unknown_dest": false,
             "warnings": ["FEW_IMAGES"], "children": [ /* 同じ形 */ ] },
-  "summary": { "n_targets": 12, "n_destinations": 30, "n_images": 1500 },
+  "summary": { "n_targets": 12, "n_destinations": 30, "n_images": 1500, "n_unhashed": 0 },
   "unreadable": [ { "path": "分類対象A/broken.png", "reason": "..." } ] }
 // PUT /api/library/exclusions  { "excluded": ["..."] } -> { "excluded": ["...正規化済み"] }
 // POST /api/library/folders     { "parent": "分類対象A", "name": "サブX" } -> { "path": "分類対象A/サブX", "created": true }
@@ -161,7 +178,8 @@ ADR-008 の一覧に、次を加える。
 
 // GET /api/jobs/{id}
 { "id": "job_...", "kind": "train", "state": "running",
-  "progress": { "done": 120, "total": 1500, "phase": "scan | extract | fit | evaluate | predict" },
+  "progress": { "done": 120, "total": 1500, "phase": "scan | extract | fit | evaluate | predict",
+                "detail": null },   // 実行中で内訳があれば ProgressDetail と同じ項目のオブジェクト
   "error": null, "result": null, "created_at": "...", "started_at": "...", "finished_at": null }
 // GET /api/jobs/{id}/events：SSE。イベント名は "job"、data はジョブ JSON（上と同じ形）。接続時に1件、
 //   以降は変化時に最短 200ms 間隔で送り、succeeded・failed の送信後に閉じる

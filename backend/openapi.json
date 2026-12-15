@@ -2704,6 +2704,16 @@
               }
             ],
             "title": "Phase"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JobProgressDetail"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -2712,6 +2722,101 @@
           "total"
         ],
         "title": "JobProgress"
+      },
+      "JobProgressDetail": {
+        "properties": {
+          "stage": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "listing",
+                  "hashing"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stage"
+          },
+          "todo": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Todo"
+          },
+          "computed": {
+            "type": "integer",
+            "title": "Computed",
+            "default": 0
+          },
+          "cached": {
+            "type": "integer",
+            "title": "Cached",
+            "default": 0
+          },
+          "failed": {
+            "type": "integer",
+            "title": "Failed",
+            "default": 0
+          },
+          "bytes_done": {
+            "type": "integer",
+            "title": "Bytes Done",
+            "default": 0
+          },
+          "bytes_total": {
+            "type": "integer",
+            "title": "Bytes Total",
+            "default": 0
+          },
+          "rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rate"
+          },
+          "rate_unit": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "bytes",
+                  "items"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rate Unit"
+          },
+          "eta_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Eta S"
+          }
+        },
+        "type": "object",
+        "title": "JobProgressDetail",
+        "description": "進捗の内訳（types.ProgressDetail と同じ項目）。実行中だけ返す。"
       },
       "JobResponse": {
         "properties": {
@@ -2857,6 +2962,11 @@
           "n_images": {
             "type": "integer",
             "title": "N Images"
+          },
+          "n_unhashed": {
+            "type": "integer",
+            "title": "N Unhashed",
+            "default": 0
           }
         },
         "type": "object",

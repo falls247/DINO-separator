@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 import app.store.library as library_mod
+from app.contracts.types import ProgressDetail
 from tests.unit.td.conftest import Env, make_image
 
 
@@ -43,7 +44,7 @@ def test_scan_tree_counts_and_skips(env: Env) -> None:
     assert res.status_code == 200
     tree = res.json()
     # ツリーはファイルを開かないので、壊れた画像も拡張子で数える
-    assert tree["summary"] == {"n_targets": 2, "n_destinations": 3, "n_images": 8}
+    assert tree["summary"] == {"n_targets": 2, "n_destinations": 3, "n_images": 8, "n_unhashed": 8}
     assert tree["unreadable"] == []
     root = tree["root"]
     assert root["total_count"] == 8
@@ -251,11 +252,25 @@ def test_tree_and_summary_do_not_open_files(env: Env, monkeypatch: pytest.Monkey
 
 
 def test_training_samples_reports_scan_progress(env: Env) -> None:
-    for i in range(3):
-        make_image(env.library / "A" / f"{i}.png", i)
-    events: list[tuple[int, int, str]] = []
-    env.lib_store().training_samples(lambda d, t, p: events.append((d, t, p)))
-    assert events[0] == (0, 3, "scan") and events[-1] == (3, 3, "scan")
+    """一覧作成 → ハッシュ計算の順に報告し、最後は done == total。計算済みの画像は total とバイト数に入れない。"""
+    make_image(env.library / "A" / "old.png", 0)
+    env.lib_store().training_samples()
+    new = [make_image(env.library / "A" / f"{i}.png", i) for i in range(1, 3)]
+    broken = env.library / "A" / "broken.png"
+    broken.write_bytes(b"not an image")  # 最後に読む画像が失敗しても done は total に届く
+    events: list[tuple[int, int, str, ProgressDetail | None]] = []
+    env.lib_store().training_samples(lambda *a: events.append(a))
+
+    assert all(e[2] == "scan" for e in events)
+    stages = [e[3].stage for e in events if e[3] is not None]
+    assert stages[0] == "listing" and stages[-1] == "hashing"
+    assert stages == sorted(stages, key=["listing", "hashing"].index)
+    done, total, _, last = events[-1]
+    assert last is not None
+    assert (done, total) == (3, 3)
+    assert (last.computed, last.cached, last.failed) == (2, 1, 1)
+    size = sum(p.stat().st_size for p in [*new, broken])
+    assert last.bytes_done == last.bytes_total == size
 
 
 def test_switching_library_root_keeps_hashes(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:

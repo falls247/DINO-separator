@@ -22,7 +22,7 @@ from app.contracts.interfaces import (
     Settings,
     Trainer,
 )
-from app.contracts.types import ImageRef, JobFn, ModelBundle, ProgressFn
+from app.contracts.types import ImageRef, JobFn, ModelBundle, ProgressDetail, ProgressFn
 
 logger = logging.getLogger("dino.pipeline")
 
@@ -112,7 +112,14 @@ def make_classify_job(
             refs: list[ImageRef] = [ref for _, ref in chunk]
             names.update({ref.sha256: ref.abs_path.name for ref in refs})
 
-            def extract_progress(done: int, _total: int, phase: str, base: int = start) -> None:
+            def extract_progress(
+                done: int,
+                _total: int,
+                phase: str,
+                detail: ProgressDetail | None = None,
+                *,
+                base: int = start,
+            ) -> None:
                 on_progress(base + done, total, phase)
 
             result = features.get_or_compute(refs, extract_progress)

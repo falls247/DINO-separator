@@ -318,6 +318,7 @@ export class MockDb {
       n_targets: targets.size,
       n_destinations: trainable.length,
       n_images: trainable.reduce((s, p) => s + (this.counts.get(p) ?? 0), 0),
+      n_unhashed: 0,
     };
   }
 
@@ -495,9 +496,19 @@ export class MockDb {
     let progress: Job['progress'];
     if (j.kind === 'classify') {
       progress = { done: done ? j.total : Math.floor(f * j.total), total: j.total, phase: 'predict' };
+    } else if (f < 0.05) {
+      progress = { done: Math.floor((f / 0.05) * j.nImages), total: 0, phase: 'scan', detail: { stage: 'listing', computed: 0, cached: 0, failed: 0, bytes_done: 0, bytes_total: 0 } };
+    } else if (f < 0.2) {
+      // 実 API と同じ形：ハッシュが必要な画像だけを total に数え、計算済みは cached に出す
+      const t = Math.max(j.nUncached, 1);
+      const g = (f - 0.05) / 0.15;
+      const n = Math.floor(g * t);
+      progress = { done: n, total: t, phase: 'scan', detail: { stage: 'hashing', todo: t, computed: n, cached: Math.max(0, j.nImages - t), failed: 0, bytes_done: n * 2_400_000, bytes_total: t * 2_400_000, rate: 18e6, rate_unit: 'bytes', eta_s: ((t - n) * 2_400_000) / 18e6 } };
     } else if (f < 0.55) {
       const t = Math.max(j.nUncached, 1);
-      progress = { done: Math.floor((f / 0.55) * t), total: t, phase: 'extract' };
+      const n = Math.floor(((f - 0.2) / 0.35) * t);
+      const cached = Math.max(0, j.nImages - t);
+      progress = { done: cached + n, total: j.nImages, phase: 'extract', detail: { todo: t, computed: n, cached, failed: 0, bytes_done: 0, bytes_total: 0, rate: 4.2, rate_unit: 'items', eta_s: (t - n) / 4.2 } };
     } else if (f < 0.7) {
       progress = { done: 0, total: 1, phase: 'fit' };
     } else {

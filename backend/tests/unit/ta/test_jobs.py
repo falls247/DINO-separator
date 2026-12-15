@@ -98,3 +98,22 @@ def test_restart_fails_unfinished(db: Database) -> None:
     assert [s.state for s in states if s] == ["failed", "failed", "succeeded"]
     assert states[1] is not None and states[1].error is not None
     assert states[1].error["code"] == "JOB_FAILED"
+
+
+def test_rate_meter_uses_recent_work_and_skips_cached() -> None:
+    """速度は量が増え始めてから測り、残りはキャッシュ済みを除いた量で出す。基準が変わると測り直す。"""
+    from app.contracts.types import ProgressDetail
+    from app.core.jobs import _RateMeter
+
+    m = _RateMeter()
+
+    def extract(computed: int, cached: int = 900) -> ProgressDetail:
+        return ProgressDetail(todo=100, computed=computed, cached=cached)
+
+    assert m.measure(0.0, 900, 1000, extract(0)) == ("items", None, None)
+    assert m.measure(30.0, 900, 1000, extract(0)) == ("items", None, None)  # モデルの読み込み
+    m.measure(31.0, 910, 1000, extract(10))
+    unit, rate, eta = m.measure(33.0, 930, 1000, extract(30))
+    assert unit == "items" and rate == pytest.approx(10.0)  # 読み込みの 30 秒を含めない
+    assert eta == pytest.approx(7.0)  # 残りは 100 - 30 枚（キャッシュ済み 900 枚は除く）
+    assert m.measure(34.0, 0, 5, None)[1:] == (None, None)  # 段階が変わり基準が変わった

@@ -44,6 +44,13 @@ uv sync --no-group ml   # GPU なし・CI 用。torch と transformers を入れ
 
 Meta が配布する `.pth` 形式の重みは、そのままでは読めない（Hugging Face 形式への変換が必要）。
 
+### Windows 側のフォルダを使う（WSL で動かす場合）
+
+正解ルート・temp・該当なし保存先・モデルのフォルダには、Windows のパス（`D:\images\library` や `D:/images/library`）をそのまま書ける。WSL では `/mnt/d/images/library` に読み替えて使う。WSL のマウント先を変えている場合は、環境変数 `DINO_SEPARATOR_WSL_MOUNT_ROOT` で基点（既定 `/mnt`）を指定する。
+
+- WSL から Windows のドライブを読む速度は、Linux 側のフォルダより遅い。数千枚の初回の走査とハッシュの計算に時間がかかる
+- ネットワーク上のフォルダ（`\\server\share`）は指定できない
+
 ## 4. 初回起動
 
 ```bash

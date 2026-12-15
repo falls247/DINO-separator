@@ -142,3 +142,70 @@ def test_model_path_roundtrip_and_validation(env: Path, cfg: ConfigSettings, kin
     path.write_text(path.read_text("utf-8").replace("[extractor]", '[extractor]\nmodel_path = "gone"'))
     assert cfg.model_path == env / "gone"
     assert any("model_path" in w for w in cfg.snapshot().warnings)
+
+
+def test_update_rejects_only_changed_missing_paths(tmp_path: Path) -> None:
+    # 初回起動の状態：既定の ./library と ./temp はまだない
+    cfg = ConfigSettings(tmp_path / "config.toml", check_interval=0)
+    (tmp_path / "m").mkdir()
+    (tmp_path / "m" / "config.json").write_text("{}")
+    body = cfg.snapshot().settings.model_copy(deep=True)
+    body.extractor.model_path = "m"
+    res = cfg.update(body)  # 変わっていない正解ルート・temp の不在では拒否しない
+    assert cfg.model_path == tmp_path / "m"
+    assert any("paths.library_root" in w for w in res.warnings)
+    body.paths.library_root = "./elsewhere"  # 変えた項目が存在しなければ拒否する
+    with pytest.raises(AppError) as ei:
+        cfg.update(body)
+    assert "paths.library_root" in ei.value.message and "temp_dir" not in ei.value.message
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("D:\\a\\b", "/mnt/d/a/b"),
+        ("d:/a/b", "/mnt/d/a/b"),
+        ("D:/", "/mnt/d/"),
+        ("/abs/x", "/abs/x"),
+        ("rel/x", "rel/x"),
+        ("D:", None),
+        ("D:x", None),
+        ("\\\\server\\share", None),
+        ("//server/share", None),
+    ],
+)
+def test_windows_path_translation(
+    value: str, expected: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.core.config import translate_windows_path, windows_path_problem
+
+    monkeypatch.delenv("DINO_SEPARATOR_WSL_MOUNT_ROOT", raising=False)
+    if expected is None:
+        assert windows_path_problem(value) is not None
+    else:
+        assert windows_path_problem(value) is None
+        assert translate_windows_path(value) == expected
+
+
+def test_windows_style_library_root(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    mount = env / "mnt"
+    (mount / "d" / "images" / "lib").mkdir(parents=True)
+    monkeypatch.setenv("DINO_SEPARATOR_WSL_MOUNT_ROOT", str(mount))
+    path = env / "config.toml"
+    ConfigSettings(path)  # 既定の config.toml を作る
+    text = path.read_text(encoding="utf-8")
+    path.write_text(
+        text.replace('library_root = "./library"', 'library_root = "D:\\\\images\\\\lib"'),
+        encoding="utf-8",
+    )
+    cfg = ConfigSettings(path, check_interval=0)
+    assert cfg.library_root == mount / "d" / "images" / "lib"
+    res = cfg.snapshot()
+    assert res.settings.paths.library_root == "D:\\images\\lib"  # 書かれた文字列のまま
+    assert not any("library_root" in w for w in res.warnings)
+    # 不正（D:）は warnings に出て起動は止まらない。PUT は拒否
+    body = res.settings.model_copy(deep=True)
+    body.paths.data_dir = "D:"
+    with pytest.raises(AppError) as ei:
+        cfg.update(body)
+    assert ei.value.code == "INVALID_SETTINGS"

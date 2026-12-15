@@ -1,5 +1,6 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { useState, type ReactNode } from 'react';
+import { createContext, useContext, useState, type ReactNode } from 'react';
+import { parseIssues, type Issues } from './issues';
 import { ApiError, errorMessage, patchSettings } from '../../api/client';
 import { qk, useSettings } from '../../api/queries';
 import type { SettingsBody, SettingsResponse } from '../../api/types';
@@ -7,13 +8,20 @@ import { ConfirmDialog } from '../../components/Dialog';
 import { Badge, Button, Card, ErrorNote, inputCls, PageHeader } from '../../components/ui';
 import { toast, useUi } from '../../stores';
 
-function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+const IssueCtx = createContext<{ errors: Issues; warns: Issues }>({ errors: { byKey: {}, general: [] }, warns: { byKey: {}, general: [] } });
+
+function Field({ label, hint, children, k }: { label: string; hint?: string; children: ReactNode; k?: string }) {
+  const { errors, warns } = useContext(IssueCtx);
+  const e = k ? (errors.byKey[k] ?? []) : [];
+  const w = k ? (warns.byKey[k] ?? []) : [];
   return (
     <div className="grid grid-cols-[180px_minmax(0,1fr)] items-start gap-3 py-1.5">
       <span className="pt-1 font-medium">{label}</span>
       <div>
         {children}
         {hint && <p className="mt-0.5 text-xs text-muted">{hint}</p>}
+        {e.map((m, i) => <p key={'e' + i} role="alert" data-testid="settings-error" className="mt-1 text-xs text-danger">{m}</p>)}
+        {w.map((m, i) => <p key={'w' + i} data-testid="settings-warning" className="mt-1 text-xs text-warn">注意：{m}</p>)}
       </div>
     </div>
   );
@@ -66,7 +74,9 @@ export function SettingsPage() {
     setFieldError(null);
     save.mutate(cur);
   };
-  const warnings = [...(data.warnings ?? [])];
+  const warnings = data.warnings ?? [];
+  const errors = parseIssues(fieldError ? [fieldError] : []);
+  const warns = parseIssues(warnings);
   const c = cur.classifier;
 
   return (
@@ -83,10 +93,16 @@ export function SettingsPage() {
         保存先：<span className="font-mono text-fg" data-testid="config-path">{data.config_path}</span>
         <span className="ml-3">手で編集した場合も、この画面を開くたびに最新の内容を取得する。</span>
       </div>
-      {warnings.length > 0 && (
-        <div role="alert" className="mb-4 rounded-md border border-warn bg-warn-soft px-3 py-2 text-warn">
+      {errors.general.length > 0 && (
+        <div role="alert" data-testid="settings-error-general" className="mb-4 rounded-md border border-danger bg-danger-soft px-3 py-2 text-danger">
+          <div className="font-bold">保存できなかった</div>
+          <ul className="list-disc pl-5">{errors.general.map((w, i) => <li key={i}>{w}</li>)}</ul>
+        </div>
+      )}
+      {warns.general.length > 0 && (
+        <div className="mb-4 rounded-md border border-warn bg-warn-soft px-3 py-2 text-warn">
           <div className="font-bold">config.toml の警告</div>
-          <ul className="list-disc pl-5">{warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>
+          <ul className="list-disc pl-5">{warns.general.map((w, i) => <li key={i}>{w}</li>)}</ul>
         </div>
       )}
       {last?.res.requires_reextract && (
@@ -95,50 +111,51 @@ export function SettingsPage() {
         </div>
       )}
 
+      <IssueCtx.Provider value={{ errors, warns }}>
       <div className="grid gap-4 xl:grid-cols-2">
         <Card title="フォルダ">
-          <Field label="正解ルート" hint="バックエンドが動くマシン上のパス">
+          <Field k="paths.library_root" label="正解ルート" hint="バックエンドが動くマシン上のパス。Windows のパス（例：D:\\images\\library）をそのまま入力できる。">
             <input aria-label="正解ルート" className={`${inputCls} w-full font-mono`} value={cur.paths.library_root} onChange={(e) => update((s) => ({ ...s, paths: { ...s.paths, library_root: e.target.value } }))} />
           </Field>
-          <Field label="temp フォルダ" hint="分類前の画像を置く場所（アップロード先）">
+          <Field k="paths.temp_dir" label="temp フォルダ" hint="分類前の画像を置く場所（アップロード先）。Windows のパス（例：D:\\images\\library）をそのまま入力できる。">
             <input aria-label="temp フォルダ" className={`${inputCls} w-full font-mono`} value={cur.paths.temp_dir} onChange={(e) => update((s) => ({ ...s, paths: { ...s.paths, temp_dir: e.target.value } }))} />
           </Field>
-          <Field label="該当なし保存先" hint="未設定なら「該当なしフォルダへ保存」は使えない。正解ルート配下に置くと、そのフォルダは常に学習対象外になる。">
+          <Field k="paths.unknown_dest" label="該当なし保存先" hint="未設定なら「該当なしフォルダへ保存」は使えない。正解ルート配下に置くと、そのフォルダは常に学習対象外になる。Windows のパス（例：D:\\images\\library）をそのまま入力できる。">
             <div className="flex gap-2">
               <input aria-label="該当なし保存先" placeholder="未設定" className={`${inputCls} w-full font-mono`} value={cur.paths.unknown_dest ?? ''} onChange={(e) => update((s) => ({ ...s, paths: { ...s.paths, unknown_dest: e.target.value === '' ? null : e.target.value } }))} />
               <Button disabled={!cur.paths.unknown_dest} onClick={() => update((s) => ({ ...s, paths: { ...s.paths, unknown_dest: null } }))}>未設定にする</Button>
             </div>
           </Field>
-          <Field label="データフォルダ" hint="config.toml で編集する（画面からは変更しない）">
+          <Field k="paths.data_dir" label="データフォルダ" hint="config.toml で編集する（画面からは変更しない）">
             <span className="font-mono">{cur.paths.data_dir}</span>
           </Field>
         </Card>
 
         <Card title="画面">
-          <Field label="配色">
+          <Field k="ui.theme" label="配色">
             <select aria-label="配色" className={inputCls} value={cur.ui.theme ?? 'system'} onChange={(e) => update((s) => ({ ...s, ui: { ...s.ui, theme: e.target.value as 'light' | 'dark' | 'system' } }))}>
               <option value="system">OS の設定に従う</option>
               <option value="light">ライト</option>
               <option value="dark">ダーク</option>
             </select>
           </Field>
-          <Field label="一覧の表示件数" hint="受信箱を読み込む1回あたりの件数">
+          <Field k="ui.page_size" label="一覧の表示件数" hint="受信箱を読み込む1回あたりの件数">
             <NumInput label="一覧の表示件数" value={cur.ui.page_size} min={1} step={10} onChange={(v) => update((s) => ({ ...s, ui: { ...s.ui, page_size: Math.max(1, Math.round(v)) } }))} />
           </Field>
-          <Field label="アップロード上限" hint="1ファイルあたり（MB）">
+          <Field k="upload.max_size_mb" label="アップロード上限" hint="1ファイルあたり（MB）">
             <NumInput label="アップロード上限" value={cur.upload.max_size_mb} min={1} onChange={(v) => update((s) => ({ ...s, upload: { ...s.upload, max_size_mb: Math.max(1, Math.round(v)) } }))} />
           </Field>
         </Card>
 
         <Card title="分類">
-          <Field label="候補の表示件数">
+          <Field k="classifier.top_k" label="候補の表示件数">
             <NumInput label="候補の表示件数" value={c.top_k} min={1} max={10} onChange={(v) => update((s) => ({ ...s, classifier: { ...s.classifier, top_k: Math.min(10, Math.max(1, Math.round(v))) } }))} />
           </Field>
-          <Field label="少数クラスの警告枚数" hint="これより少ないフォルダに警告を出す">
+          <Field k="classifier.min_class_size" label="少数クラスの警告枚数" hint="これより少ないフォルダに警告を出す">
             <NumInput label="少数クラスの警告枚数" value={c.min_class_size} min={1} onChange={(v) => update((s) => ({ ...s, classifier: { ...s.classifier, min_class_size: Math.max(1, Math.round(v)) } }))} />
           </Field>
           {(['tau1', 'tau2'] as const).map((k) => (
-            <Field key={k} label={k === 'tau1' ? 'しきい値 τ1' : 'しきい値 τ2'} hint={k === 'tau1' ? '最大確率がこれ未満なら該当なし' : '最大類似度がこれ未満なら該当なし'}>
+            <Field key={k} k={`classifier.${k}`} label={k === 'tau1' ? 'しきい値 τ1' : 'しきい値 τ2'} hint={k === 'tau1' ? '最大確率がこれ未満なら該当なし' : '最大類似度がこれ未満なら該当なし'}>
               <div className="flex items-center gap-3">
                 <label className="flex items-center gap-1">
                   <input type="checkbox" checked={c[k] == null} onChange={(e) => update((s) => ({ ...s, classifier: { ...s.classifier, [k]: e.target.checked ? null : 0.4 } }))} /> 自動
@@ -167,18 +184,18 @@ export function SettingsPage() {
         </Card>
 
         <Card title="特徴抽出">
-          <Field label="モデル ID" hint="変更すると全画像の特徴を作り直す必要がある（保存時に確認する）">
+          <Field k="extractor.model_id" label="モデル ID" hint="変更すると全画像の特徴を作り直す必要がある（保存時に確認する）">
             <input aria-label="モデル ID" className={`${inputCls} w-full font-mono`} value={cur.extractor.model_id} onChange={(e) => update((s) => ({ ...s, extractor: { ...s.extractor, model_id: e.target.value } }))} />
           </Field>
-          <Field label="モデルのフォルダ（任意）" hint="Hugging Face 形式のフォルダ（config.json と model.safetensors）。指定するとモデル ID より優先し、ネットワークに接続しない。相対パスは config.toml のあるフォルダ基準。">
-            <input aria-label="モデルのフォルダ" aria-invalid={!!fieldError} placeholder="未指定（モデル ID から取得）" className={`${inputCls} w-full font-mono`} value={cur.extractor.model_path ?? ''} onChange={(e) => update((s) => ({ ...s, extractor: { ...s.extractor, model_path: e.target.value.trim() === '' ? null : e.target.value } }))} />
-            {fieldError && <p role="alert" data-testid="settings-error" className="mt-1 text-xs text-danger">{fieldError}</p>}
+          <Field k="extractor.model_path" label="モデルのフォルダ（任意）" hint="Hugging Face 形式のフォルダ（config.json と model.safetensors）。指定するとモデル ID より優先し、ネットワークに接続しない。相対パスは config.toml のあるフォルダ基準。Windows のパス（例：D:\\images\\library）をそのまま入力できる。">
+            <input aria-label="モデルのフォルダ" aria-invalid={!!errors.byKey['extractor.model_path']} placeholder="未指定（モデル ID から取得）" className={`${inputCls} w-full font-mono`} value={cur.extractor.model_path ?? ''} onChange={(e) => update((s) => ({ ...s, extractor: { ...s.extractor, model_path: e.target.value.trim() === '' ? null : e.target.value } }))} />
           </Field>
-          <Field label="長辺の上限（px）">
+          <Field k="extractor.long_side" label="長辺の上限（px）">
             <NumInput label="長辺の上限" value={cur.extractor.long_side} min={64} step={32} onChange={(v) => update((s) => ({ ...s, extractor: { ...s.extractor, long_side: Math.max(64, Math.round(v)) } }))} />
           </Field>
         </Card>
       </div>
+      </IssueCtx.Provider>
 
       {confirm && (
         <ConfirmDialog title="特徴を作り直す必要がある" confirmLabel="保存する" onCancel={() => setConfirm(false)} onConfirm={() => { setConfirm(false); doSave(); }}>

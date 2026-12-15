@@ -194,22 +194,22 @@ export class MockDb {
 
   private settingsWarnings(): string[] {
     const w: string[] = [];
-    if (this.unknownRel() !== null) w.push('該当なし保存先が正解ルートの配下にあるため、そのフォルダは常に学習対象外になる');
+    if (this.unknownRel() !== null) w.push('[paths.unknown_dest] 該当なし保存先が正解ルートの配下にあるため、そのフォルダは常に学習対象外になる');
     return w;
   }
 
   putSettings(body: SettingsBody): SettingsResponse {
     const bad = (m: string) => new MockHttpError(400, 'INVALID_SETTINGS', m);
-    if (!body.paths.library_root.trim()) throw bad('正解ルートが空');
-    if (!body.paths.temp_dir.trim()) throw bad('temp フォルダが空');
-    if (body.paths.unknown_dest && body.paths.unknown_dest === body.paths.temp_dir) throw bad('該当なし保存先に temp フォルダと同じ場所は指定できない');
+    if (!body.paths.library_root.trim()) throw bad('[paths.library_root] 空にできない');
+    if (!body.paths.temp_dir.trim()) throw bad('[paths.temp_dir] 空にできない');
+    if (body.paths.unknown_dest && body.paths.unknown_dest === body.paths.temp_dir) throw bad('[paths.unknown_dest] temp フォルダと同じ場所は指定できない');
     const mp = body.extractor.model_path;
-    if (mp && /missing|invalid/i.test(mp)) throw bad(`モデルのフォルダが見つからない、または config.json・model.safetensors がない: ${mp}`);
+    if (mp && /missing|invalid/i.test(mp)) throw bad(`[extractor.model_path] フォルダが見つからない、または config.json・model.safetensors がない: ${mp}`);
     const c = body.classifier;
-    if (!Number.isInteger(c.top_k ?? 3) || (c.top_k ?? 3) < 1 || (c.top_k ?? 3) > 10) throw bad('候補の表示件数は 1〜10');
-    for (const t of [c.tau1, c.tau2]) if (t != null && (t < 0 || t > 1)) throw bad('しきい値は 0〜1');
-    if ((c.min_class_size ?? 5) < 1) throw bad('少数クラスの警告枚数は 1 以上');
-    if ((body.ui.page_size ?? 200) < 1) throw bad('一覧の表示件数は 1 以上');
+    if (!Number.isInteger(c.top_k ?? 3) || (c.top_k ?? 3) < 1 || (c.top_k ?? 3) > 10) throw bad('[classifier.top_k] 候補の表示件数は 1〜10');
+    for (const t of [c.tau1, c.tau2]) if (t != null && (t < 0 || t > 1)) throw bad('[classifier.tau1] しきい値は 0〜1');
+    if ((c.min_class_size ?? 5) < 1) throw bad('[classifier.min_class_size] 少数クラスの警告枚数は 1 以上');
+    if ((body.ui.page_size ?? 200) < 1) throw bad('[ui.page_size] 一覧の表示件数は 1 以上');
     const reextract =
       body.extractor.model_id !== this.settings.extractor.model_id || (body.extractor.model_path ?? null) !== (this.settings.extractor.model_path ?? null) || (body.extractor.long_side ?? 768) !== (this.settings.extractor.long_side ?? 768);
     const next = normalizeSettings(body);

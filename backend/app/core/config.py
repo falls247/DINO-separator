@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shutil
 import threading
 import time
@@ -27,11 +28,16 @@ from app.core.errors import ConfigError
 logger = logging.getLogger("dino.config")
 
 ENV_CONFIG = "DINO_SEPARATOR_CONFIG"
+ENV_WSL_MOUNT_ROOT = "DINO_SEPARATOR_WSL_MOUNT_ROOT"
+DEFAULT_WSL_MOUNT_ROOT = "/mnt"
+_WIN_ABS = re.compile(r"^([A-Za-z]):[\\/](.*)$", re.DOTALL)
+_WIN_DRIVE_ONLY = re.compile(r"^[A-Za-z]:")
 DEFAULT_MODEL_ID = "facebook/dinov3-vitl16-pretrain-lvd1689m"
 
 DEFAULT_TEMPLATE = f"""\
 # DINO-separator 設定ファイル。UI からの変更はコメントを保ったままここへ保存される。
 # 相対パスは、このファイルのあるフォルダ基準で解決される。
+# Windows 形式（D:\\x\\y、D:/x/y）もそのまま書ける（WSL では /mnt/<ドライブ>/x/y に読み替える）。
 
 [paths]
 library_root = "./library"   # 正解ルート（分類済み画像のフォルダ）
@@ -140,6 +146,29 @@ def _is_nested(a: Path, b: Path) -> bool:
     return a == b or a in b.parents or b in a.parents
 
 
+def windows_path_problem(value: str) -> str | None:
+    """Windows 以外で読み替えられない形式（D:、D:x、UNC）なら理由を返す。"""
+    if os.name == "nt":
+        return None
+    if value.startswith(("\\\\", "//")):
+        return "UNC paths are not supported"
+    if _WIN_DRIVE_ONLY.match(value) and not _WIN_ABS.match(value):
+        return "drive-relative paths are not supported (use D:/folder)"
+    return None
+
+
+def translate_windows_path(value: str) -> str:
+    """Windows 以外では `D:\\x\\y`・`D:/x/y` を `<マウント基点>/d/x/y` に読み替える。他はそのまま。"""
+    if os.name == "nt":
+        return value
+    m = _WIN_ABS.match(value)
+    if not m:
+        return value
+    root = os.environ.get(ENV_WSL_MOUNT_ROOT) or DEFAULT_WSL_MOUNT_ROOT
+    rest = m.group(2).replace("\\", "/")
+    return f"{root.rstrip('/')}/{m.group(1).lower()}/{rest}"
+
+
 class ConfigSettings:
     """Settings と SettingsAdmin を1つで実装する。コンストラクタは config.toml のパス。
 
@@ -219,7 +248,7 @@ class ConfigSettings:
         return self._body
 
     def _resolve(self, value: str) -> Path:
-        p = Path(value).expanduser()
+        p = Path(translate_windows_path(value)).expanduser()
         if not p.is_absolute():
             p = self._base / p
         return Path(os.path.normpath(p))
@@ -325,15 +354,27 @@ class ConfigSettings:
             self._store(body)
 
     # ------------------------------------------------------------ SettingsAdmin
-    def _path_warnings(self, body: SettingsBody) -> list[str]:
+    def _path_warnings(self, body: SettingsBody, only: set[str] | None = None) -> list[str]:
+        """フォルダの存在と重なりの問題を返す。only を渡すと、存在の確認はその項目だけに絞る。"""
         out: list[str] = []
         lib = self._resolve(body.paths.library_root)
         tmp = self._resolve(body.paths.temp_dir)
         unk = self._resolve(body.paths.unknown_dest) if body.paths.unknown_dest else None
+        raw = (
+            ("paths.library_root", body.paths.library_root),
+            ("paths.temp_dir", body.paths.temp_dir),
+            ("paths.unknown_dest", body.paths.unknown_dest),
+            ("paths.data_dir", body.paths.data_dir),
+            ("extractor.model_path", body.extractor.model_path),
+        )
+        for key, value in raw:
+            reason = windows_path_problem(value) if value else None
+            if reason and (only is None or key in only):
+                out.append(f"[{key}] {reason}: {value}")
         for label, p in (("library_root", lib), ("temp_dir", tmp), ("unknown_dest", unk)):
-            if p is not None and not p.is_dir():
+            if p is not None and not p.is_dir() and (only is None or f"paths.{label}" in only):
                 out.append(f"[paths.{label}] folder does not exist: {p}")
-        if body.extractor.model_path:
+        if body.extractor.model_path and (only is None or "extractor.model_path" in only):
             mp = self._resolve(body.extractor.model_path)
             if not mp.is_dir():
                 out.append(f"[extractor.model_path] folder does not exist: {mp}")
@@ -360,10 +401,23 @@ class ConfigSettings:
     def update(self, body: SettingsBody) -> SettingsResponse:
         with self._lock:
             self._refresh(force=True)
-            problems = range_problems(body) + self._path_warnings(body)
+            old = self._body
+            # 存在しないフォルダで拒否するのは、今回値が変わった項目だけ。変わっていない項目は
+            # warnings に残す（初回起動で既定の正解ルート・temp がまだない場合も、他の項目を保存できるように）
+            changed = {
+                key
+                for key, before, after in (
+                    ("paths.library_root", old.paths.library_root, body.paths.library_root),
+                    ("paths.temp_dir", old.paths.temp_dir, body.paths.temp_dir),
+                    ("paths.unknown_dest", old.paths.unknown_dest, body.paths.unknown_dest),
+                    ("paths.data_dir", old.paths.data_dir, body.paths.data_dir),
+                    ("extractor.model_path", old.extractor.model_path, body.extractor.model_path),
+                )
+                if before != after
+            }
+            problems = range_problems(body) + self._path_warnings(body, only=changed)
             if problems:
                 raise AppError("INVALID_SETTINGS", "; ".join(problems))
-            old = self._body
             self._store(body.model_copy(deep=True))
             resp = self.snapshot()
             resp.requires_reextract = (

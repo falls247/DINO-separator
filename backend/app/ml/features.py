@@ -13,7 +13,7 @@ import argparse
 import hashlib
 import os
 import threading
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -21,7 +21,14 @@ from pathlib import Path
 import numpy as np
 
 from app.contracts.interfaces import Settings
-from app.contracts.types import FeatureResult, FeatureSignature, ImageFeatures, ImageRef, ProgressFn
+from app.contracts.types import (
+    FeatureResult,
+    FeatureSignature,
+    ImageFeatures,
+    ImageRef,
+    ProgressDetail,
+    ProgressFn,
+)
 from app.ml.extractor import DinoExtractor, Extractor, ExtractorOOM
 from app.ml.preprocess import build_views, load_image
 from app.store.db import Database
@@ -206,31 +213,41 @@ class CachedFeatureStore:
         return done
 
     def _run(self, refs: Sequence[ImageRef], on_progress: ProgressFn | None) -> FeatureResult:
+        """件数は refs の枚数で数える（同じ sha256 の重複画像は、元の画像が済んだときに一緒に数える）。
+
+        先にキャッシュ済みを数えて todo（計算が必要な枚数）を確定し、そのあと計算した枚数・失敗を数える。
+        """
         s = self._settings
         total = len(refs)
+        mult = Counter(ref.sha256 for ref in refs)
         features: dict[str, ImageFeatures] = {}
         failures: dict[str, str] = {}
-        seen: set[str] = set()
-        count = 0
+        n_cached = n_computed = n_failed = 0
+        n_todo: int | None = None
 
-        def tick() -> None:
-            nonlocal count
-            count += 1
+        def report() -> None:
             if on_progress:
-                on_progress(count, total, "extract")
+                done = n_cached + n_computed + n_failed
+                detail = ProgressDetail(
+                    todo=n_todo, computed=n_computed, cached=n_cached, failed=n_failed
+                )
+                on_progress(done, total, "extract", detail)
 
         todo: list[ImageRef] = []
+        seen: set[str] = set()
         for ref in refs:
             if ref.sha256 in seen:
-                tick()
                 continue
             seen.add(ref.sha256)
             cached = self._load(ref.sha256)
             if cached is not None:
                 features[ref.sha256] = cached
-                tick()
+                n_cached += mult[ref.sha256]
+                report()
             else:
                 todo.append(ref)
+        n_todo = sum(mult[ref.sha256] for ref in todo)
+        report()  # モデルの読み込みの前に、計算が必要な枚数を出す
 
         if todo:
             ex = self._extractor()  # 重みの取得失敗は ModelLoadError のまま上へ（設定の問題）
@@ -252,7 +269,8 @@ class CachedFeatureStore:
                         items.append((ref.sha256, [g, *tiles]))
                     except Exception as exc:  # 読めない・壊れた画像
                         failures[ref.sha256] = f"画像を読めない: {type(exc).__name__}: {str(exc)[:200]}"
-                        tick()
+                        n_failed += mult[ref.sha256]
+                        report()
                 for sha, f in self._compute_chunk(ex, items, failures).items():
                     try:
                         self._save(sha, f)
@@ -261,8 +279,11 @@ class CachedFeatureStore:
                         continue
                     features[sha] = f
                 for sha, _ in items:
-                    if sha in failures or sha in features:
-                        tick()
+                    if sha in failures:
+                        n_failed += mult[sha]
+                    elif sha in features:
+                        n_computed += mult[sha]
+                report()
         return FeatureResult(features=features, failures=failures)
 
 

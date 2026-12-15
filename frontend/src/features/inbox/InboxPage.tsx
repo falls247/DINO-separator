@@ -10,6 +10,7 @@ import { FolderPicker } from '../../components/FolderPicker';
 import { Badge, Button, inputCls, ProgressBar } from '../../components/ui';
 import { useDebounced } from '../../hooks/useDebounced';
 import { useElementWidth } from '../../hooks/useElementWidth';
+import { ProgressFacts } from '../../components/ProgressFacts';
 import { useJob } from '../../hooks/useJob';
 import { toast, useToasts, useUi } from '../../stores';
 import { CandidatePanel, type PanelActions } from './CandidatePanel';
@@ -413,6 +414,7 @@ export function InboxPage() {
         {classifyJob && (
           <div className="mt-2 max-w-xl">
             <ProgressBar done={classifyJob.progress.done} total={classifyJob.progress.total} label={`分類中（${via === 'sse' ? 'SSE' : via === 'poll' ? 'ポーリング' : '接続中'}）`} />
+            <ProgressFacts progress={classifyJob.progress} />
           </div>
         )}
         {upload.state && (

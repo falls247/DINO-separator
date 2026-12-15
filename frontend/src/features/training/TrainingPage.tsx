@@ -4,7 +4,7 @@ import { api, errorMessage } from '../../api/client';
 import { qk, useModel, useModels, useSaveSettings, useSettings, useTrainSummary } from '../../api/queries';
 import type { Job, ModelDetail } from '../../api/types';
 import { Badge, Button, Card, ErrorNote, inputCls, PageHeader, pct, ProgressBar } from '../../components/ui';
-import { progressFacts } from '../../components/jobProgress';
+import { ProgressFacts } from '../../components/ProgressFacts';
 import { useJob } from '../../hooks/useJob';
 import { toast, useUi } from '../../stores';
 import { ConfusionMatrix } from './Confusion';
@@ -148,16 +148,6 @@ export function JobProgress({ job, via }: { job: Job; via: 'sse' | 'poll' | null
       <ProgressFacts progress={job.progress} />
       <p className="text-[11px] text-muted">進捗の取得：{via === 'sse' ? 'SSE' : via === 'poll' ? 'ポーリング（SSE が使えないため）' : '接続中'}</p>
     </div>
-  );
-}
-
-export function ProgressFacts({ progress }: { progress: Job['progress'] }) {
-  const facts = progressFacts(progress);
-  if (facts.length === 0) return null;
-  return (
-    <ul className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-muted tnum" aria-label="進捗の内訳">
-      {facts.map((f) => <li key={f}>{f}</li>)}
-    </ul>
   );
 }
 

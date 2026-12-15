@@ -482,6 +482,10 @@ export class MockDb {
     return id;
   }
 
+  activeJobs(): Job[] {
+    return [...this.jobs.values()].map((j) => this.view(j)).filter((j) => j.state === 'queued' || j.state === 'running');
+  }
+
   getJob(id: string): Job {
     const j = this.jobs.get(id);
     if (!j) throw new MockHttpError(404, 'NOT_FOUND', `ジョブ ${id} は存在しない`);

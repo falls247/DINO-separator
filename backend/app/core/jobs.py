@@ -120,6 +120,11 @@ class SqliteJobRunner:
                 return dataclasses.replace(job)
         return self._load(job_id)
 
+    def active(self) -> list[JobInfo]:
+        with self._lock:
+            jobs = [dataclasses.replace(j) for j in self._active.values()]
+        return sorted(jobs, key=lambda j: j.created_at or _now())
+
     def close(self) -> None:
         """ワーカーを止める（実行中のジョブの完了を待つ）。"""
         worker = self._worker

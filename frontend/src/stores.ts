@@ -43,7 +43,7 @@ interface UiState {
   setHelpOpen: (v: boolean) => void;
   theme: Theme;
   setTheme: (t: Theme) => void;
-  /** 実行中ジョブの ID（画面を離れても進捗へ戻れるように保持。ジョブ一覧 API はない） */
+  /** 実行中ジョブの ID（画面を離れても進捗へ戻れるように保持。再読み込み後は useResumeJobs が GET /api/jobs から取り直す） */
   jobs: { train: string | null; classify: string | null };
   setJob: (kind: 'train' | 'classify', id: string | null) => void;
 }

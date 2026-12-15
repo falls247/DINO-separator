@@ -214,3 +214,49 @@ def test_classify_without_model_is_model_not_ready(env: Env) -> None:
     assert resp.status_code == 409
     assert resp.json()["code"] == "MODEL_NOT_READY"
     assert env.get("/api/models", list[m.ModelSummary]) == []
+
+
+def test_train_job_progress_scan_then_extract(env: Env) -> None:
+    """学習ジョブは scan → extract の順に内訳つきで報告する。2回目は全画像がキャッシュ済み。"""
+    from app.pipeline.jobs import make_train_job
+
+    c = env.container
+    n = len(COLORS) * PER_DEST
+
+    def run() -> list[Any]:
+        events: list[Any] = []
+        job = make_train_job(
+            c.settings, c.library_index, c.feature_store, c.trainer, c.model_store,
+            c.prediction_writer,
+        )
+        job(lambda *a: events.append(a))
+        return events
+
+    events = run()
+    phases = [p for i, (_, _, p, *_) in enumerate(events) if i == 0 or events[i - 1][2] != p]
+    assert phases[:3] == ["scan", "extract", "fit"]
+    scan = [e for e in events if e[2] == "scan"]
+    assert scan[-1][0] == scan[-1][1] == n and scan[-1][3].computed == n
+    extract = [e for e in events if e[2] == "extract"]
+    last = extract[-1][3]
+    assert extract[-1][0] == extract[-1][1] == n
+    assert (last.todo, last.computed, last.cached, last.failed) == (n, n, 0, 0)
+
+    extract = [e for e in run() if e[2] == "extract"]
+    assert (extract[-1][3].cached, extract[-1][3].computed) == (n, 0)
+
+
+def test_active_jobs_api_returns_running_job(env: Env) -> None:
+    """再読み込み後に進捗へ戻れるよう、実行中のジョブを kind で引ける。終わったら返さない。"""
+    import threading
+
+    release = threading.Event()
+    job_id = env.container.job_runner.submit("train", lambda _p: (release.wait(5), {})[1])
+    try:
+        body = env.get("/api/jobs?kind=train", list[m.JobResponse])
+        assert [j["id"] for j in body] == [job_id]
+        assert env.get("/api/jobs?kind=classify", list[m.JobResponse]) == []
+    finally:
+        release.set()
+    env.job(job_id)
+    assert env.get("/api/jobs", list[m.JobResponse]) == []

@@ -82,6 +82,7 @@ def collect_samples(client: TestClient) -> list[SampleResult]:
     job = rec("train_start", client.post("/api/train"))
     rec("jobs_get", client.get(f"/api/jobs/{job['job_id']}"))
     rec("jobs_events", client.get(f"/api/jobs/{job['job_id']}/events"))
+    rec("jobs_active", client.get("/api/jobs", params={"kind": "train"}))
     rec("models_list", client.get("/api/models"))
     rec("models_get", client.get("/api/models/1"))
     rec("classify_start", client.post("/api/classify", json={"item_ids": None}))

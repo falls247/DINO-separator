@@ -17,7 +17,7 @@ def client(tmp_path: Path) -> TestClient:
 
 def test_all_apis_return_sample_responses(client: TestClient) -> None:
     results = collect_samples(client)
-    assert len(results) == 21
+    assert len(results) == 22
     for name, status, _ in results:
         assert status == 200, name
         assert (SAMPLES_DIR / f"{name}.json").exists(), f"missing sample: {name}"

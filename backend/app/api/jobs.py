@@ -11,7 +11,13 @@ from fastapi import APIRouter, Depends
 from sse_starlette.sse import EventSourceResponse
 
 from app.api import unique_id
-from app.contracts.api_models import JobError, JobProgress, JobProgressDetail, JobResponse
+from app.contracts.api_models import (
+    JobError,
+    JobKindName,
+    JobProgress,
+    JobProgressDetail,
+    JobResponse,
+)
 from app.contracts.errors import AppError
 from app.contracts.interfaces import JobRunner
 from app.contracts.types import JobInfo
@@ -54,6 +60,14 @@ def _get_job(runner: JobRunner, job_id: str) -> JobInfo:
     if job is None:
         raise AppError("NOT_FOUND", f"job not found: {job_id}")
     return job
+
+
+@router.get("/jobs", response_model=list[JobResponse])
+def list_active_jobs(
+    kind: JobKindName | None = None, runner: JobRunner = Depends(get_job_runner)
+) -> list[JobResponse]:
+    """実行中・待機中のジョブだけを返す（終わったジョブは返さない）。kind で絞り込める。"""
+    return [job_to_response(j) for j in runner.active() if kind is None or j.kind == kind]
 
 
 @router.get("/jobs/{job_id}", response_model=JobResponse)

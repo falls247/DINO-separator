@@ -75,6 +75,7 @@ class ProgressFn(Protocol):              # 引数は位置専用。3引数で呼
 
 JobFn = Callable[[ProgressFn], dict[str, Any] | None]   # 戻り値はジョブの result に入る
 ```
+- `FeatureStore.get_or_compute` の進捗は refs の枚数で数え、先にキャッシュ済みを数えて `todo` を確定してから計算する（同じ sha256 の重複は元の画像と一緒に数える）。分類ジョブは塊ごとの内訳を足して報告する（`todo` は持たない）
 - `JobInfo.detail`（`ProgressDetail | None`）はメモリだけに持つ。DB には書かず、終了後の取得では null
 
 ## 4. インターフェースの確定版（`app/contracts/interfaces.py`、すべて `typing.Protocol`）
@@ -84,7 +85,7 @@ JobFn = Callable[[ProgressFn], dict[str, Any] | None]   # 戻り値はジョブ�
 | `Settings`（TA） | 読み取り専用プロパティ：`library_root: Path`、`temp_dir: Path`、`unknown_dest: Path \| None`、`data_dir: Path`、`model_id: str`、`long_side: int`、`tile_overlap: float`、`min_short_side: int`、`batch_size: int`、`top_k: int`、`tau1: float \| None`、`tau2: float \| None`、`min_class_size: int`、`second_stage: bool`、`train_with_tiles: bool`、`global_weight: float`、`mixed_confidence: float`、`upload_max_bytes: int`、`page_size: int`、`theme: str`。メソッド：`excluded_paths() -> list[str]`、`set_excluded_paths(paths: list[str]) -> None` | 値は呼ぶたびに最新（手での編集の読み直しを反映）。パスは絶対パスに解決済み |
 | `SettingsAdmin`（TA） | `snapshot() -> SettingsResponse`、`update(body: SettingsBody) -> SettingsResponse` | 設定 API 専用。`Settings` と同じ実体でよい。不正なら `AppError(INVALID_SETTINGS)` |
 | `PathGuard`（TA） | `resolve_library(rel: str) -> Path`、`resolve_temp(rel: str) -> Path`、`resolve_unknown_dest() -> Path \| None`、`to_library_rel(abs_path: Path) -> str`、`validate_folder_name(name: str) -> str` | 範囲外は `AppError(PATH_OUT_OF_ROOT)`、名前不正は `AppError(INVALID_NAME)`。`resolve_library("")` は正解ルート自身 |
-| `JobRunner`（TA） | `submit(kind: str, fn: JobFn) -> str`、`get(job_id: str) -> JobInfo \| None` | 同じ kind が queued・running なら既存 ID を返す。`train`・`classify` はどちらも GPU ジョブとして直列に実行する。`fn` が `AppError` を投げたらそのコード、それ以外は `JOB_FAILED` |
+| `JobRunner`（TA） | `submit(kind: str, fn: JobFn) -> str`、`get(job_id: str) -> JobInfo \| None`、`active() -> list[JobInfo]`（queued・running を作成順に） | 同じ kind が queued・running なら既存 ID を返す。`train`・`classify` はどちらも GPU ジョブとして直列に実行する。`fn` が `AppError` を投げたらそのコード、それ以外は `JOB_FAILED` |
 | `FeatureStore`（TB） | `get_or_compute(refs: Sequence[ImageRef], on_progress: ProgressFn \| None = None) -> FeatureResult`、`has(sha256: str) -> bool`、`signature() -> FeatureSignature` | 画像ごとの失敗は例外にせず `failures` に入れる。重みが取得できない場合（`ModelLoadError`）だけは送出する（全画像が失敗扱いになり原因が見えなくなるのを避けるため） |
 | `Trainer`（TC） | `fit(samples: Sequence[TrainingSample], features: Mapping[str, ImageFeatures], signature: FeatureSignature, on_progress: ProgressFn \| None = None) -> ModelBundle` | 返す bundle は `version=0`、成果物は data_dir 配下の一時フォルダ。データ不足は `AppError(NOT_ENOUGH_DATA)` |
 | `ModelStore`（TC） | `save(bundle) -> ModelBundle`（版番号を振って返す。使用中にはしない）、`activate(version: int) -> bool`（使用中が変わったら True）、`current() -> ModelBundle \| None`、`list() -> list[ModelBundle]`、`get(version: int) -> ModelBundle \| None`、`is_usable(bundle) -> tuple[bool, str \| None]` | 使用不可の版を `activate` すると `AppError(MODEL_NOT_READY)` |
@@ -176,6 +177,7 @@ ADR-008 の一覧に、次を加える。
   "last_model_version": 6, "warnings": [ { "code": "FEW_IMAGES", "path": "...", "message": "..." } ] }
 // POST /api/classify  { "item_ids": null } -> { "job_id": "job_..." }
 
+// GET /api/jobs?kind=train -> [ ジョブ JSON（下と同じ形）, ... ]。queued・running だけ。画面の再読み込み後に進捗へ戻るため
 // GET /api/jobs/{id}
 { "id": "job_...", "kind": "train", "state": "running",
   "progress": { "done": 120, "total": 1500, "phase": "scan | extract | fit | evaluate | predict",

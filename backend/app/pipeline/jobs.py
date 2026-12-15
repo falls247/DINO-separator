@@ -88,6 +88,15 @@ def usable_model(models: ModelStore) -> ModelBundle:
     return bundle
 
 
+def _add_detail(a: ProgressDetail, b: ProgressDetail | None) -> ProgressDetail:
+    """分類の内訳の累計。todo は塊ごとにしか分からないので持たない（残り時間は残りの枚数から出す）。"""
+    if b is None:
+        return a
+    return ProgressDetail(
+        computed=a.computed + b.computed, cached=a.cached + b.cached, failed=a.failed + b.failed
+    )
+
+
 def make_classify_job(
     settings: Settings,
     inbox: InboxIndex,
@@ -107,10 +116,14 @@ def make_classify_job(
         n_failed = 0
         failed: dict[str, str] = {}
         names: dict[str, str] = {}
+        # 特徴抽出の内訳は塊ごとに 0 から数え直されるので、済んだ塊のぶんを足して報告する
+        acc = ProgressDetail()
         for start in range(0, total, CLASSIFY_CHUNK):
             chunk = pending[start : start + CLASSIFY_CHUNK]
             refs: list[ImageRef] = [ref for _, ref in chunk]
             names.update({ref.sha256: ref.abs_path.name for ref in refs})
+
+            last: list[ProgressDetail | None] = [None]
 
             def extract_progress(
                 done: int,
@@ -119,10 +132,14 @@ def make_classify_job(
                 detail: ProgressDetail | None = None,
                 *,
                 base: int = start,
+                prev: ProgressDetail = acc,
+                last: list[ProgressDetail | None] = last,
             ) -> None:
-                on_progress(base + done, total, phase)
+                last[0] = detail
+                on_progress(base + done, total, phase, _add_detail(prev, detail))
 
             result = features.get_or_compute(refs, extract_progress)
+            acc = _add_detail(acc, last[0])
             for item_id, ref in chunk:
                 feat = result.features.get(ref.sha256)
                 if feat is None:
@@ -141,7 +158,7 @@ def make_classify_job(
                     failed.setdefault(ref.sha256, f"{type(exc).__name__}: {exc}")
                     continue
                 n_done += 1
-            on_progress(start + len(chunk), total, "predict")
+            on_progress(start + len(chunk), total, "predict", acc)
         return {
             "n_classified": n_done,
             "n_failed": n_failed,

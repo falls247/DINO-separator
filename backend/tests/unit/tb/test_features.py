@@ -54,7 +54,7 @@ def test_cache_behaviour(tmp_path: Path, settings: FakeSettings, db: Database) -
     n = len(ex.calls)
     assert all(store.has(r.sha256) for r in refs)
     seen: list[tuple[int, int, str]] = []
-    store.get_or_compute(refs, lambda d, t, p: seen.append((d, t, p)))
+    store.get_or_compute(refs, lambda d, t, p, *_: seen.append((d, t, p)))
     assert len(ex.calls) == n and seen[-1] == (4, 4, "extract")  # 推論なし
     moved = [ImageRef(r.sha256, tmp_path / "elsewhere" / "x.png") for r in refs]  # パスが変わっても同じ
     store.get_or_compute(moved)
@@ -129,3 +129,28 @@ def test_nonfinite_features_fail_and_are_not_cached(
     res = store.get_or_compute(refs)
     assert set(res.failures) == {"white.png"} and "NaN" in res.failures["white.png"]
     assert len(res.features) == 4 and not store.has("white.png")
+
+
+def test_progress_breakdown_counts_cached_computed_failed(
+    tmp_path: Path, settings: FakeSettings, db: Database
+) -> None:
+    """キャッシュ済みを先に数えて todo を確定し、done = 計算 + キャッシュ済み + 失敗 で終える。重複は元と一緒に数える。"""
+    from app.contracts.types import ProgressDetail
+
+    refs = _imgs(tmp_path)
+    store = CachedFeatureStore(settings, db, DummyExtractor())
+    store.get_or_compute(refs[:2])  # 2枚はキャッシュ済み
+    broken = tmp_path / "in" / "broken.png"
+    broken.write_bytes(b"not an image")
+    dup = ImageRef(refs[2].sha256, tmp_path / "in" / "copy.png")  # 未計算の画像の重複
+    batch = [*refs, dup, ImageRef("broken", broken)]
+    events: list[tuple[int, int, str, ProgressDetail]] = []
+    store.get_or_compute(batch, lambda *a: events.append(a))
+
+    first_known = next(i for i, e in enumerate(events) if e[3].todo is not None)
+    assert all(e[3].computed == 0 for e in events[: first_known + 1])  # 計算の前に todo が出る
+    assert events[first_known][3].todo == 4  # 未計算 2 枚 + 重複 1 枚 + 壊れた画像 1 枚
+    done, total, phase, last = events[-1]
+    assert phase == "extract" and done == total == 6
+    assert (last.cached, last.computed, last.failed) == (2, 3, 1)
+    assert [e[0] for e in events] == sorted(e[0] for e in events)

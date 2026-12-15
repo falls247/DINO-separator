@@ -116,6 +116,9 @@ class JobRunner(Protocol):
 
     def submit(self, kind: str, fn: JobFn) -> str: ...
     def get(self, job_id: str) -> JobInfo | None: ...
+    def active(self) -> list[JobInfo]:
+        """queued・running のジョブ（作成順）。画面の再読み込み後に進捗へ戻るために使う。"""
+        ...
 
 
 class FeatureStore(Protocol):

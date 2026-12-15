@@ -51,3 +51,6 @@ class InlineJobRunner:
 
     def get(self, job_id: str) -> JobInfo | None:
         return self._jobs.get(job_id)
+
+    def active(self) -> list[JobInfo]:
+        return [j for j in self._jobs.values() if j.state in ("queued", "running")]

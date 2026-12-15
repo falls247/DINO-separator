@@ -7,7 +7,14 @@ from collections.abc import Mapping, Sequence
 
 import numpy as np
 
-from app.contracts.types import FeatureResult, FeatureSignature, ImageFeatures, ImageRef, ProgressFn
+from app.contracts.types import (
+    FeatureResult,
+    FeatureSignature,
+    ImageFeatures,
+    ImageRef,
+    ProgressDetail,
+    ProgressFn,
+)
 
 
 def _seed(text: str) -> int:
@@ -65,16 +72,25 @@ class FakeFeatureStore:
     ) -> FeatureResult:
         features: dict[str, ImageFeatures] = {}
         failures: dict[str, str] = {}
+        # 内訳は実物と同じく refs の枚数で数える（cached は呼ぶ前からキャッシュにあった画像）
+        uncached = {r.sha256 for r in refs if r.sha256 not in self._cache}
+        todo = sum(1 for r in refs if r.sha256 in uncached or r.sha256 in self.fail_shas)
+        n = {"computed": 0, "cached": 0, "failed": 0}
         for i, ref in enumerate(refs, 1):
             if ref.sha256 in self.fail_shas:
                 failures[ref.sha256] = "fake failure"
+                n["failed"] += 1
             else:
                 if ref.sha256 not in self._cache:
                     self._cache[ref.sha256] = self._compute(ref.sha256)
                     self.compute_calls += 1
                 features[ref.sha256] = self._cache[ref.sha256]
+                n["computed" if ref.sha256 in uncached else "cached"] += 1
             if on_progress:
-                on_progress(i, len(refs), "extract")
+                detail = ProgressDetail(
+                    todo=todo, computed=n["computed"], cached=n["cached"], failed=n["failed"]
+                )
+                on_progress(i, len(refs), "extract", detail)
         return FeatureResult(features=features, failures=failures)
 
     def has(self, sha256: str) -> bool:

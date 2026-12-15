@@ -256,3 +256,34 @@ def test_training_samples_reports_scan_progress(env: Env) -> None:
     events: list[tuple[int, int, str]] = []
     env.lib_store().training_samples(lambda d, t, p: events.append((d, t, p)))
     assert events[0] == (0, 3, "scan") and events[-1] == (3, 3, "scan")
+
+
+def test_switching_library_root_keeps_hashes(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    """正解ルートを切り替えても、外になった行は消えない。/lib と /lib2 を取り違えない。"""
+    root_a = env.library
+    root_b = env.tmp / (root_a.name + "2")  # 文字列の前方一致では root_a の配下に見える
+    for i in range(3):
+        make_image(root_a / "A" / f"{i}.png", i)
+    make_image(root_b / "B" / "x.png", 99)
+    calls: list[Path] = []
+    real = library_mod.sha256_file
+    monkeypatch.setattr(library_mod, "sha256_file", lambda p: (calls.append(p), real(p))[1])
+
+    assert len(env.lib_store().training_samples()) == 3
+    env.settings.library_root = root_b
+    assert len(env.lib_store().training_samples()) == 1
+    env.settings.library_root = root_a
+    assert len(env.lib_store().training_samples()) == 3
+    assert len(calls) == 4  # A の3枚は戻したときに再計算しない
+    env.settings.library_root = root_b
+    calls.clear()
+    assert len(env.lib_store().training_samples()) == 1
+    assert calls == []  # A の走査で B の行（/lib2）を消していない
+
+    (root_a / "A" / "0.png").unlink()
+    env.settings.library_root = root_a
+    env.lib_store().training_samples()
+    with env.container.db.connect() as conn:
+        paths = {r["path"] for r in conn.execute("SELECT path FROM images")}
+    assert str(root_a / "A" / "0.png") not in paths  # 配下の消えた画像の行は消す
+    assert str(root_b / "B" / "x.png") in paths

@@ -10,6 +10,7 @@ import os
 import threading
 import time
 from collections import Counter
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -87,6 +88,26 @@ def _covered(path: str, roots: set[str]) -> bool:
     """path が roots のいずれか、またはその配下か。"""
     parts = path.split("/")
     return any("/".join(parts[:i]) in roots for i in range(1, len(parts) + 1))
+
+
+def _stale_rows(
+    scan: LibraryScan, root: Path, failed: set[str], keep: Sequence[Path] = ()
+) -> list[str]:
+    """最後まで走査したあとに images から消す行のパス。
+
+    消すのは、正解ルートの配下にあって今回見つからなかった（または読めなかった）行だけ。
+    正解ルートの外の行は残す（正解ルートを切り替えて戻したときに再計算しないため）。keep の配下も残す。
+    配下かどうかは文字列の前方一致ではなく Path の成分で判定する（/a/b と /a/bc を取り違えない）。
+    """
+    seen = {str(i.abs_path) for i in scan.images}
+    out: list[str] = []
+    for p in scan.known:
+        if p in seen and p not in failed:
+            continue
+        path = Path(p)
+        if path.is_relative_to(root) and not any(path.is_relative_to(k) for k in keep):
+            out.append(p)
+    return out
 
 
 class LibraryStore:
@@ -231,8 +252,7 @@ class LibraryStore:
                 on_progress(n, total, "scan")
                 last_report = now
         # 消えた画像の行は、走査を最後まで終えたときだけ消す（途中で止まった走査では判断できない）
-        seen = {str(i.abs_path) for i in scan.images}
-        stale = [(p,) for p in scan.known if p not in seen or p in failed]
+        stale = [(p,) for p in _stale_rows(scan, self._root(), failed)]
         with self._db.transaction() as conn:
             conn.executemany(_UPSERT_SQL, upserts)
             conn.executemany("DELETE FROM images WHERE path = ?", stale)

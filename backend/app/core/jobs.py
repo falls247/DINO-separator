@@ -36,12 +36,16 @@ def _work(
     done: int, total: int, detail: ProgressDetail | None
 ) -> tuple[str, RateUnit, int, int | None]:
     """速度を測る基準、単位、済んだ量、残りの量（不明なら None）。キャッシュ済みは速度にも残りにも入れない。"""
-    if detail is not None and detail.bytes_total > 0:
+    if detail is None:
+        return "done", "items", done, (total - done) if total > 0 else None
+    if detail.bytes_total > 0:
         return "bytes", "bytes", detail.bytes_done, detail.bytes_total - detail.bytes_done
-    if detail is not None and detail.todo is not None:
-        n = detail.computed + detail.failed
+    n = detail.computed + detail.failed
+    if detail.todo is not None:
         return "todo", "items", n, detail.todo - n
-    return "done", "items", done, (total - done) if total > 0 else None
+    # todo が未確定（キャッシュ済みを数えている途中、分類の塊ごと）。速度は計算した枚数だけで測り、
+    # 残りは残りの全枚数で見積もる（キャッシュ済みが残っていれば長めに出る）
+    return "work", "items", n, (total - done) if total > 0 else None
 
 
 class _RateMeter:

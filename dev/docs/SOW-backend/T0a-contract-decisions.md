@@ -58,7 +58,7 @@ class ModelBundle:
     created_at: datetime                 # UTC
 
 @dataclass(frozen=True)
-class ProgressDetail:                    # 進捗の内訳（任意）。件数は done と同じ単位で done = computed + cached + failed
+class ProgressDetail:                    # 進捗の内訳（任意）。extract は done = computed + cached + failed。scan の done・total はハッシュが必要な画像だけで cached を含まない
     stage: Literal["listing", "hashing"] | None = None   # scan だけ。listing のあいだ total は 0（未確定）
     todo: int | None = None              # 計算が必要な件数（キャッシュ済みを除く）。未確定なら None
     computed: int = 0
@@ -66,7 +66,7 @@ class ProgressDetail:                    # 進捗の内訳（任意）。件数�
     failed: int = 0
     bytes_done: int = 0                  # scan：ハッシュが必要な画像のバイト数
     bytes_total: int = 0
-    rate: float | None = None            # 以下3つは JobRunner が直近の区間から埋める。呼ぶ側は埋めない
+    rate: float | None = None            # 以下3つは JobRunner が直近の区間から埋める。呼ぶ側は埋めない。速度は計算した量（bytes、computed + failed）だけで測る
     rate_unit: Literal["bytes", "items"] | None = None
     eta_s: float | None = None
 

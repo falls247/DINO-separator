@@ -14,7 +14,7 @@
 - ファイル：`app/main.py`、`app/core/`、`app/api/settings.py`、`app/api/jobs.py`
 - DB テーブル：`jobs`
 - 設定ファイル：`config.toml`（読み書きは、このトラックだけが行う）
-- 外部 API：`GET/PUT /api/settings`、`GET /api/jobs/{id}`、`GET /api/jobs/{id}/events`
+- 外部 API：`GET/PUT /api/settings`、`GET /api/jobs`、`GET /api/jobs/{id}`、`GET /api/jobs/{id}/events`
 
 ## 3. 提供するインターフェース
 
@@ -63,6 +63,7 @@
 
 ### TA-4：進捗配信
 
+- `GET /api/jobs`：queued・running のジョブの一覧（`kind` で絞り込み）。画面の再読み込み後に進捗へ戻るため
 - `GET /api/jobs/{id}`：現在の状態
 - `GET /api/jobs/{id}/events`：SSE（Server-Sent Events）で進捗を配信する。完了・失敗時に最終イベントを送って閉じる
 - 配信頻度を抑える（最短 200 ミリ秒間隔）

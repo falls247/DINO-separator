@@ -106,6 +106,8 @@ def test_rate_meter_uses_recent_work_and_skips_cached() -> None:
     from app.core.jobs import _RateMeter
 
     m = _RateMeter()
+    for t, cached in ((0.0, 0), (5.0, 500), (10.0, 900)):  # キャッシュ済みを数えている途中（todo 未確定）
+        assert m.measure(t, cached, 1000, ProgressDetail(cached=cached))[1:] == (None, None)
 
     def extract(computed: int, cached: int = 900) -> ProgressDetail:
         return ProgressDetail(todo=100, computed=computed, cached=cached)

@@ -21,10 +21,12 @@ RateUnit = Literal["bytes", "items"]
 class ProgressDetail:
     """進捗の内訳（任意）。段階ごとに意味のある項目だけを埋める。
 
-    件数は done と同じ単位（画像の枚数。重複画像も1枚ずつ数える）で、done = computed + cached + failed。
-    scan：stage が listing（一覧作成中。total は未確定で 0）→ hashing。cached はハッシュ計算済みの画像、
+    件数は画像の枚数（重複画像も1枚ずつ数える）。
+    scan：stage が listing（一覧作成中。total は未確定で 0）→ hashing。done・total・todo はハッシュが必要な
+      画像だけで、done = computed + failed。cached（ハッシュ計算済みの画像）は done に含めない。
       bytes_* はハッシュが必要な画像の合計バイト数。
-    extract：todo は特徴の計算が必要な枚数（キャッシュ済みを数えたあとで確定。それまで None）。
+    extract：done = computed + cached + failed。todo は特徴の計算が必要な枚数（キャッシュ済みを
+      数えたあとで確定。それまで None）。
     rate・rate_unit・eta_s は JobRunner が直近の区間の速度から埋める（呼ぶ側は埋めない）。
     """
 

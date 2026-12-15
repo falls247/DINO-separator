@@ -114,7 +114,7 @@
 - `Database.transaction()` は `BEGIN IMMEDIATE`
 - フロントの受信箱は全ページを先に読み込み、描画だけを仮想化する（`@tanstack/react-virtual`）。選択とカーソルは DOM のフォーカスではなく ID で Zustand に持つ（仮想化で DOM が消えるため）
 - ジョブは kind を問わず `SqliteJobRunner` のワーカースレッド1本で直列に実行する（GPU を同時に使わないため）。`submit` は同じ kind が queued・running なら既存 ID を返す。進捗はメモリが正で、DB へは 1 秒に 1 回だけ書く。生成時に queued・running の行を failed（JOB_FAILED）にする
-- ジョブ関数は `ProgressFn` を呼ぶだけでよい。内訳（`ProgressDetail`）は任意で、速度・残り時間は `SqliteJobRunner` の `_RateMeter` が直近 `RATE_WINDOW_SEC` 秒から出す（量が増え始めてから測るので、モデルの読み込みは入らない。基準（bytes・todo・done）が変わるか量が減ると測り直す）。内訳はメモリだけに持ち、DB に書かない。`AppError` はそのコード、他の例外は JOB_FAILED としてジョブに記録される
+- ジョブ関数は `ProgressFn` を呼ぶだけでよい。内訳（`ProgressDetail`）は任意で、速度・残り時間は `SqliteJobRunner` の `_RateMeter` が直近 `RATE_WINDOW_SEC` 秒から出す（量が増え始めてから測るので、モデルの読み込みは入らない。基準（bytes・todo・work・done）が変わるか量が減ると測り直す。速度は計算した量だけで測り、キャッシュ済みは入れない。todo のない分類は残りの全枚数で見積もるので、キャッシュ済みが残っていれば長めに出る）。内訳はメモリだけに持ち、DB に書かない。`AppError` はそのコード、他の例外は JOB_FAILED としてジョブに記録される
 - SSE（`GET /api/jobs/{id}/events`）だけは `async def`。`runner.get` をスレッド経由で 200ms 間隔に読み、終了状態を送って閉じる。SSE のルートで同期 DB を直接呼ばない
 
 ## 6. 改修レシピ

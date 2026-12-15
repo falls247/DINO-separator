@@ -6,7 +6,7 @@ import { qk, useTree } from '../../api/queries';
 import type { TreeNode } from '../../api/types';
 import { Badge, Button, Card, ErrorNote, PageHeader } from '../../components/ui';
 import { toast } from '../../stores';
-import { checkState, computeTotals, sameSet, serverExcluded, setChecked, type CheckState } from './treeLogic';
+import { checkState, computeTotals, sameSet, serverExcluded, setChecked, withMissingExcluded, type CheckState } from './treeLogic';
 
 const WARN_LABEL: Record<string, string> = { FEW_IMAGES: '枚数不足', SINGLE_IMAGE_EXCLUDED: '1枚のみ（学習から除外）', DUPLICATES: '重複あり' };
 
@@ -22,7 +22,11 @@ export function LibraryPage() {
   const totals = useMemo(() => (data ? computeTotals(data.root, excluded) : null), [data, excluded]);
 
   const save = useMutation({
-    mutationFn: () => api.putExclusions([...excluded].sort()),
+    // 全置換 API。ツリーにない除外（設定画面で追加した未作成のフォルダなど）は保存直前の値から引き継ぐ
+    mutationFn: async () => {
+      const saved = (await api.getSettings()).settings.training.excluded ?? [];
+      return api.putExclusions(data ? withMissingExcluded(data.root, excluded, saved) : [...excluded].sort());
+    },
     onSuccess: async () => {
       await Promise.all([qc.refetchQueries({ queryKey: qk.tree }), qc.invalidateQueries({ queryKey: qk.settings }), qc.invalidateQueries({ queryKey: qk.trainSummary })]);
       setDraft(null);

@@ -212,7 +212,7 @@
 - `DINO_SEPARATOR_FAKE_FEATURES=1` の特徴・分類器は `model_id=fake:color` で区別されるが、同じ `data_dir` を共有する
 - このマシンは CUDA が使えるため、`uv run pytest` を `-m "not gpu"` なしで実行すると GPU テストが走る（重みのダウンロードを伴う）
 
-- フロントの設定 API は全置換なので、常に `patchSettings`（GET → 変更 → PUT）を使う。除外設定は `PUT /api/library/exclusions`（ライブラリ画面）と `settings.training.excluded`（設定画面の対象外フォルダ欄）の両方に現れるため、保存後は settings と tree の両方のキャッシュを無効にする。設定画面は除外を変えていなければ、保存直前の最新値をそのまま送る（ライブラリ画面の変更を上書きしない）
+- フロントの設定 API は全置換なので、常に `patchSettings`（GET → 変更 → PUT）を使う。除外設定は `PUT /api/library/exclusions`（ライブラリ画面）と `settings.training.excluded`（設定画面の対象外フォルダ欄）の両方に現れるため、保存後は settings と tree の両方のキャッシュを無効にする。設定画面は除外を変えていなければ、保存直前の最新値をそのまま送る（ライブラリ画面の変更を上書きしない）。逆にライブラリ画面の保存は、ツリーにない除外（設定画面で足した未作成のフォルダなど）を `withMissingExcluded` で保存直前の値から引き継ぐ（全置換で消さないため）
 - 除外の検証は2経路で同じにする。`LibraryStore.set_exclusions`（範囲外・隠しフォルダ）と `config.range_problems`（`..`・絶対パス・隠しフォルダ）、`ConfigSettings._excluded_problems`（temp と同じ場所・その配下）。存在しないフォルダは受け付ける
 - 配色は設定 API にだけ保存する（`ThemeSync`、`ThemeToggle`）。ブラウザの localStorage に保存しない（モックだけは `mock:config.toml` に写す）
 - ホットキーは入力欄・モーダル・ボタンにフォーカスがあるあいだ止める。Ctrl+Z は実行中の操作の結果（操作 ID）が揃うまで待つ

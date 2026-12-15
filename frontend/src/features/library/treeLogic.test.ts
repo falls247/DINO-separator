@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { TreeNode } from '../../api/types';
-import { checkState, computeTotals, setChecked } from './treeLogic';
+import { checkState, computeTotals, setChecked, withMissingExcluded } from './treeLogic';
 
 const n = (path: string, direct: number, children: TreeNode[] = [], extra: Partial<TreeNode> = {}): TreeNode => ({
   path,
@@ -40,6 +40,11 @@ describe('ツリーのチェック連動', () => {
     const ex = setChecked(root, new Set(['A']), 'A/Y/1', true);
     expect([...ex].sort()).toEqual(['A/X']);
     expect(checkState(A, ex)).toBe('indeterminate');
+  });
+
+  it('ツリーにない保存済みの除外は、ツリーから保存しても消えない', () => {
+    // B のチェックを戻し、A/X を外した。設定画面で足した「未作成」はツリーにないので残す
+    expect(withMissingExcluded(root, ['A/X'], ['B', '未作成/フォルダ'])).toEqual(['A/X', '未作成/フォルダ']);
   });
 
   it('該当なし保存先は変更できず、合計にも含めない', () => {

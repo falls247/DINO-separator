@@ -1,0 +1,28 @@
+{
+  "results": [
+    {
+      "item_id": "itm_e88ab173219944d9",
+      "ok": true,
+      "operation_id": "op_5328804d1d104f9b",
+      "dest_path": "分類対象A/サブX/a.png",
+      "code": null,
+      "message": null
+    },
+    {
+      "item_id": "itm_8d7f4d04716148e0",
+      "ok": true,
+      "operation_id": null,
+      "dest_path": null,
+      "code": null,
+      "message": null
+    },
+    {
+      "item_id": "itm_2e4f440219d14ed0",
+      "ok": true,
+      "operation_id": "op_2b187159fb854aa1",
+      "dest_path": "in1.png",
+      "code": null,
+      "message": null
+    }
+  ]
+}

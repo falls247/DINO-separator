@@ -1,0 +1,16 @@
+.venv/
+node_modules/
+__pycache__/
+*.pyc
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+backend/data/
+data/
+config.toml
+config.toml.bak
+frontend/dist/
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+.env

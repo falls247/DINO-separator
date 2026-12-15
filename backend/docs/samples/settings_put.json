@@ -1,0 +1,41 @@
+{
+  "settings": {
+    "paths": {
+      "library_root": "D:/dino-separator/library",
+      "temp_dir": "D:/dino-separator/temp",
+      "unknown_dest": "D:/dino-separator/unknown",
+      "data_dir": "D:/dino-separator/data"
+    },
+    "training": {
+      "excluded": []
+    },
+    "classifier": {
+      "top_k": 3,
+      "min_class_size": 5,
+      "second_stage": true,
+      "tau1": null,
+      "tau2": null,
+      "train_with_tiles": false,
+      "global_weight": 0.5,
+      "mixed_confidence": 0.7
+    },
+    "extractor": {
+      "model_id": "facebook/dinov3-vitl16-pretrain-lvd1689m",
+      "model_path": null,
+      "long_side": 768,
+      "tile_overlap": 0.2,
+      "min_short_side": 224,
+      "batch_size": 8
+    },
+    "upload": {
+      "max_size_mb": 50
+    },
+    "ui": {
+      "theme": "system",
+      "page_size": 200
+    }
+  },
+  "config_path": "D:/dino-separator/config.toml",
+  "warnings": [],
+  "requires_reextract": false
+}

@@ -1,0 +1,29 @@
+{
+  "items": [
+    {
+      "id": "op_2b187159fb854aa1",
+      "created_at": "2026-12-10T09:04:48.435421Z",
+      "type": "save_unknown",
+      "item_id": "itm_2e4f440219d14ed0",
+      "filename": "in1.png",
+      "src_filename": "in1.png",
+      "dest_area": "unknown",
+      "dest_path": "in1.png",
+      "undone": false,
+      "undone_at": null
+    },
+    {
+      "id": "op_5328804d1d104f9b",
+      "created_at": "2026-12-10T09:04:48.417158Z",
+      "type": "save",
+      "item_id": "itm_e88ab173219944d9",
+      "filename": "a.png",
+      "src_filename": "a.png",
+      "dest_area": "library",
+      "dest_path": "分類対象A/サブX/a.png",
+      "undone": false,
+      "undone_at": null
+    }
+  ],
+  "total": 2
+}

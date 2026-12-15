@@ -1,0 +1,85 @@
+"""候補の生成（TC）。成果物の読み込みは版ごとにキャッシュする。"""
+
+from __future__ import annotations
+
+import threading
+from collections import OrderedDict
+from pathlib import Path
+
+import joblib
+import numpy as np
+
+from app.contracts.errors import AppError
+from app.contracts.interfaces import Settings
+from app.contracts.types import ImageFeatures, ModelBundle, Prediction
+from app.ml.trainer import ARTIFACT_FILE, ClassifierArtifact, combine_rows, rank_destinations
+
+CACHE_SIZE = 3
+
+
+class SklearnPredictor:
+    """Predictor の実装。τ1・τ2 は Settings の値、None なら bundle.thresholds。"""
+
+    def __init__(self, settings: Settings) -> None:
+        self._s = settings
+        self._cache: OrderedDict[tuple[int, Path], tuple[float, ClassifierArtifact, np.ndarray]] = (
+            OrderedDict()
+        )
+        self._lock = threading.Lock()
+
+    def _load(self, bundle: ModelBundle) -> tuple[ClassifierArtifact, np.ndarray]:
+        path = bundle.artifact_dir / ARTIFACT_FILE
+        key = (bundle.version, bundle.artifact_dir)
+        try:
+            mtime = path.stat().st_mtime
+        except OSError as e:
+            raise AppError("MODEL_NOT_READY", f"model artifact is missing: {path}") from e
+        with self._lock:
+            hit = self._cache.get(key)
+            if hit is not None and hit[0] == mtime:
+                self._cache.move_to_end(key)
+                return hit[1], hit[2]
+        art: ClassifierArtifact = joblib.load(path)
+        ref = art.ref32()
+        with self._lock:
+            self._cache[key] = (mtime, art, ref)
+            while len(self._cache) > CACHE_SIZE:
+                self._cache.popitem(last=False)
+        return art, ref
+
+    def predict(self, features: ImageFeatures, bundle: ModelBundle, top_k: int) -> Prediction:
+        art, ref = self._load(bundle)
+        s = self._s
+        g = np.asarray(features.global_vec, dtype=np.float32).reshape(1, -1)
+        if g.shape[1] != ref.shape[1]:
+            raise AppError("MODEL_NOT_READY", "feature dimension does not match the model")
+        tiles = np.asarray(features.tile_vecs, dtype=np.float32)
+        tiles = tiles.reshape(-1, g.shape[1]) if tiles.size else tiles.reshape(0, g.shape[1])
+        rows = np.vstack([g, tiles])
+        gw = float(s.global_weight)
+
+        p_rows = art.stage1_proba(rows)
+        p1 = combine_rows(p_rows, gw)
+        cands = rank_destinations(
+            p1,
+            rows,
+            art.targets,
+            art.stage2,
+            ref,
+            art.second_stage and bool(s.second_stage),
+            gw,
+            top_k,
+        )
+
+        tau1 = s.tau1 if s.tau1 is not None else bundle.thresholds.get("tau1", 0.0)
+        tau2 = s.tau2 if s.tau2 is not None else bundle.thresholds.get("tau2", 0.0)
+        flags: set[str] = set()
+        max_sim = float((ref @ g[0]).max())
+        if float(p1.max()) < tau1 or max_sim < tau2:
+            flags.add("unknown")
+        if len(tiles) >= 2:
+            tile_p = p_rows[1:]
+            confident = tile_p.max(axis=1) >= float(s.mixed_confidence)
+            if len(set(tile_p.argmax(axis=1)[confident].tolist())) >= 2:
+                flags.add("mixed")
+        return Prediction(candidates=cands, flags=frozenset(flags), model_version=bundle.version)

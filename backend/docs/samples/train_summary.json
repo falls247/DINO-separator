@@ -1,0 +1,15 @@
+{
+  "n_targets": 2,
+  "n_destinations": 3,
+  "n_images": 9,
+  "n_new_since_last": 0,
+  "n_uncached": 9,
+  "last_model_version": 1,
+  "warnings": [
+    {
+      "code": "FEW_IMAGES",
+      "path": "分類対象A",
+      "message": "分類対象A has few images"
+    }
+  ]
+}

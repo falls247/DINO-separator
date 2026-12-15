@@ -1,0 +1,67 @@
+[project]
+name = "dino-separator-backend"
+version = "0.1.0"
+description = "DINO-separator backend"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi",
+    "uvicorn[standard]",
+    "pydantic>=2",
+    "python-multipart",
+    "sse-starlette",
+    "tomlkit",
+    "numpy",
+    "pillow",
+    "scikit-learn",
+    "joblib",
+]
+
+[project.scripts]
+dino-separator = "app.main:run"
+
+[dependency-groups]
+dev = ["pytest", "httpx", "ruff", "mypy"]
+ml = [
+    "torch",
+    "transformers>=4.56.0",
+]
+
+[tool.uv]
+default-groups = ["dev", "ml"]
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu128" }
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["app"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["B008", "E501"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+plugins = ["pydantic.mypy"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["numpy.*", "sklearn.*", "torch.*", "transformers.*", "joblib.*", "tomlkit.*", "PIL.*", "sse_starlette.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["gpu: requires CUDA GPU (skipped when CUDA is unavailable)"]

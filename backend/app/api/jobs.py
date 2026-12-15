@@ -1,0 +1,82 @@
+"""ジョブ API（所有 TA）。SSE は接続時に1件、以降は変化時に最短 200ms 間隔で送り、終了状態で閉じる。"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator
+
+import anyio.to_thread
+from fastapi import APIRouter, Depends
+from sse_starlette.sse import EventSourceResponse
+
+from app.api import unique_id
+from app.contracts.api_models import JobError, JobProgress, JobResponse
+from app.contracts.errors import AppError
+from app.contracts.interfaces import JobRunner
+from app.contracts.types import JobInfo
+from app.deps import get_job_runner
+
+router = APIRouter(prefix="/api", tags=["jobs"], generate_unique_id_function=unique_id)
+
+
+def job_to_response(job: JobInfo) -> JobResponse:
+    return JobResponse.model_validate(
+        {
+            "id": job.id,
+            "kind": job.kind,
+            "state": job.state,
+            "progress": JobProgress(done=job.done, total=job.total, phase=job.phase),
+            "error": JobError.model_validate(job.error) if job.error else None,
+            "result": job.result,
+            "created_at": job.created_at,
+            "started_at": job.started_at,
+            "finished_at": job.finished_at,
+        }
+    )
+
+
+SSE_INTERVAL_SEC = 0.2
+_TERMINAL = ("succeeded", "failed")
+
+
+def _get_job(runner: JobRunner, job_id: str) -> JobInfo:
+    job = runner.get(job_id)
+    if job is None:
+        raise AppError("NOT_FOUND", f"job not found: {job_id}")
+    return job
+
+
+@router.get("/jobs/{job_id}", response_model=JobResponse)
+def read_job(job_id: str, runner: JobRunner = Depends(get_job_runner)) -> JobResponse:
+    return job_to_response(_get_job(runner, job_id))
+
+
+@router.get(
+    "/jobs/{job_id}/events",
+    response_class=EventSourceResponse,
+    responses={
+        200: {
+            "description": "SSE。イベント名は job、data は JobResponse の JSON",
+            "content": {"text/event-stream": {}},
+        }
+    },
+)
+async def stream_job_events(
+    job_id: str, runner: JobRunner = Depends(get_job_runner)
+) -> EventSourceResponse:
+    job = await anyio.to_thread.run_sync(_get_job, runner, job_id)
+
+    async def events() -> AsyncIterator[dict[str, str]]:
+        current: JobInfo | None = job
+        last = ""
+        while current is not None:
+            data = job_to_response(current).model_dump_json()
+            if data != last:
+                last = data
+                yield {"event": "job", "data": data}
+            if current.state in _TERMINAL:
+                return
+            await asyncio.sleep(SSE_INTERVAL_SEC)
+            current = await anyio.to_thread.run_sync(runner.get, job_id)
+
+    return EventSourceResponse(events())

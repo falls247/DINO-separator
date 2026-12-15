@@ -1,0 +1,101 @@
+@import 'tailwindcss';
+
+/* 配色は CSS 変数で切り替える。<html data-theme="light|dark"> を theme/ThemeSync が設定する。 */
+:root,
+[data-theme='light'] {
+  color-scheme: light;
+  --bg: #f3f4f6;
+  --surface: #ffffff;
+  --surface-2: #eceef2;
+  --border: #cfd4dc;
+  --fg: #1a1e26;
+  --muted: #566070;
+  --accent: #2250c0;
+  --accent-fg: #ffffff;
+  --accent-soft: #dfe8fb;
+  --danger: #b0261b;
+  --danger-soft: #fbe4e1;
+  --warn: #7d5200;
+  --warn-soft: #fcefcc;
+  --ok: #17693b;
+  --ok-soft: #dcf2e4;
+  --mixed: #7a2f9e;
+  --mixed-soft: #f1e2f8;
+  --focus: #e0861a;
+}
+[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #121519;
+  --surface: #1b1f26;
+  --surface-2: #262c36;
+  --border: #3a4250;
+  --fg: #e5e8ed;
+  --muted: #a3acba;
+  --accent: #7ea4ff;
+  --accent-fg: #0b1226;
+  --accent-soft: #223256;
+  --danger: #ff8f84;
+  --danger-soft: #4a211e;
+  --warn: #f1c24f;
+  --warn-soft: #43350f;
+  --ok: #67d393;
+  --ok-soft: #173a27;
+  --mixed: #d6a3f2;
+  --mixed-soft: #3d2650;
+  --focus: #ffb454;
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface2: var(--surface-2);
+  --color-border: var(--border);
+  --color-fg: var(--fg);
+  --color-muted: var(--muted);
+  --color-accent: var(--accent);
+  --color-accent-fg: var(--accent-fg);
+  --color-accent-soft: var(--accent-soft);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+  --color-warn: var(--warn);
+  --color-warn-soft: var(--warn-soft);
+  --color-ok: var(--ok);
+  --color-ok-soft: var(--ok-soft);
+  --color-mixed: var(--mixed);
+  --color-mixed-soft: var(--mixed-soft);
+  --color-focus: var(--focus);
+  --font-sans: 'Noto Sans JP', 'Yu Gothic UI', 'Hiragino Sans', 'Meiryo', system-ui, sans-serif;
+  --font-mono: ui-monospace, 'SFMono-Regular', Consolas, monospace;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.5;
+}
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+button:disabled {
+  cursor: not-allowed;
+}
+kbd {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  border: 1px solid var(--border);
+  border-bottom-width: 2px;
+  border-radius: 3px;
+  padding: 0 5px;
+  background: var(--surface-2);
+}
+.tnum {
+  font-variant-numeric: tabular-nums;
+}

@@ -110,3 +110,5 @@ class LibrarySummary:
     n_destinations: int  # 振り分け先数
     n_images: int
     warnings: list[LibraryWarning] = field(default_factory=list)
+    n_unhashed: int = 0  # ハッシュ未計算の画像数（学習の開始時に計算する）
+    sha256s: frozenset[str] = frozenset()  # ハッシュ計算済みの画像の sha256

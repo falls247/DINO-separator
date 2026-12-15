@@ -168,9 +168,13 @@ class Predictor(Protocol):
 
 
 class LibraryIndex(Protocol):
-    """正解フォルダの走査（実装 TD）。呼ぶたびに再走査し、除外を反映済みの結果を返す。"""
+    """正解フォルダの走査（実装 TD）。呼ぶたびに再走査し、除外を反映済みの結果を返す。
 
-    def training_samples(self) -> list[TrainingSample]: ...
+    training_samples は未計算の画像のハッシュを計算する（重い。進捗は phase=scan で報告）。
+    summary はファイルを開かない（ハッシュ未計算の画像は n_unhashed に数える）。
+    """
+
+    def training_samples(self, on_progress: ProgressFn | None = None) -> list[TrainingSample]: ...
     def summary(self) -> LibrarySummary: ...
 
 

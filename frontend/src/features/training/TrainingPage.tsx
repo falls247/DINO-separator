@@ -9,8 +9,8 @@ import { toast, useUi } from '../../stores';
 import { ConfusionMatrix } from './Confusion';
 import { holdRate } from './holdRate';
 
-const PHASE: Record<string, string> = { extract: '特徴抽出', fit: '学習', evaluate: '評価', predict: '分類' };
-const PHASE_ORDER = ['extract', 'fit', 'evaluate'];
+const PHASE: Record<string, string> = { scan: '画像の確認', extract: '特徴抽出', fit: '学習', evaluate: '評価', predict: '分類' };
+const PHASE_ORDER = ['scan', 'extract', 'fit', 'evaluate'];
 
 export function TrainingPage() {
   const qc = useQueryClient();

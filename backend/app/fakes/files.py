@@ -11,6 +11,7 @@ from app.contracts.types import (
     LibrarySummary,
     LibraryWarning,
     Prediction,
+    ProgressFn,
     TrainingSample,
 )
 from app.fakes.ml import FAKE_CANDIDATES
@@ -41,7 +42,7 @@ class FakeLibraryIndex:
     def __init__(self, samples: Sequence[TrainingSample] | None = None) -> None:
         self.samples = list(default_samples() if samples is None else samples)
 
-    def training_samples(self) -> list[TrainingSample]:
+    def training_samples(self, on_progress: ProgressFn | None = None) -> list[TrainingSample]:
         return list(self.samples)
 
     def summary(self) -> LibrarySummary:
@@ -56,6 +57,7 @@ class FakeLibraryIndex:
             n_destinations=len(dests),
             n_images=len(self.samples),
             warnings=warnings[:1],
+            sha256s=frozenset(s.ref.sha256 for s in self.samples),
         )
 
 

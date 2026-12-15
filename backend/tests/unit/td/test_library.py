@@ -42,15 +42,20 @@ def test_scan_tree_counts_and_skips(env: Env) -> None:
     res = env.client.get("/api/library/tree")
     assert res.status_code == 200
     tree = res.json()
-    assert tree["summary"] == {"n_targets": 2, "n_destinations": 3, "n_images": 7}
-    assert [u["path"] for u in tree["unreadable"]] == ["分類 A/broken.png"]
+    # ツリーはファイルを開かないので、壊れた画像も拡張子で数える
+    assert tree["summary"] == {"n_targets": 2, "n_destinations": 3, "n_images": 8}
+    assert tree["unreadable"] == []
     root = tree["root"]
-    assert root["total_count"] == 7
+    assert root["total_count"] == 8
     assert [c["path"] for c in root["children"]] == ["B&C", "分類 A", "空"]
     a = _node(tree, "分類 A")
-    assert (a["direct_count"], a["total_count"]) == (3, 5)
+    assert (a["direct_count"], a["total_count"]) == (4, 6)
     assert _node(tree, "空")["total_count"] == 0
     assert _node(tree, "分類 A/サブ(1)")["warnings"] == ["FEW_IMAGES"]
+    # 学習用の走査は中身を読み、壊れた画像を外す
+    samples = env.lib_store().training_samples()
+    assert len(samples) == 7
+    assert all(s.ref.abs_path.name != "broken.png" for s in samples)
 
 
 def test_exclusion_applies_to_children_and_samples(env: Env) -> None:
@@ -109,7 +114,11 @@ def test_duplicates_and_few_warnings(env: Env) -> None:
         make_image(lib / "A" / f"{i}.png", i)
     make_image(lib / "B" / "dup.png", 0)  # A/0.png と同じ内容
     make_image(lib / "B" / "other.png", 50)
+    before = env.lib_store().summary()
+    assert before.n_unhashed == 7 and not any(w.code == "DUPLICATES" for w in before.warnings)
+    env.lib_store().training_samples()  # ハッシュを計算すると重複が分かる
     summary = env.lib_store().summary()
+    assert summary.n_unhashed == 0 and len(summary.sha256s) == 6
     codes = {(w.code, w.path) for w in summary.warnings}
     assert ("DUPLICATES", "A") in codes and ("DUPLICATES", "B") in codes
     assert ("FEW_IMAGES", "B") in codes and ("FEW_IMAGES", "A") not in codes
@@ -224,3 +233,26 @@ def test_concurrent_scans_hash_once(env: Env, monkeypatch: pytest.MonkeyPatch) -
         t.join()
     assert results == [4, 4, 4]
     assert len(calls) == 4
+
+
+def test_tree_and_summary_do_not_open_files(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    """ツリーと要約はファイルを開かず、学習用の走査（ロック中）の後ろで待たない。"""
+    for i in range(3):
+        make_image(env.library / "A" / f"{i}.png", i)
+
+    def boom(_p: Path) -> object:
+        raise AssertionError("must not open files")
+
+    monkeypatch.setattr(library_mod, "sha256_file", boom)
+    monkeypatch.setattr(library_mod, "read_image_header", boom)
+    with library_mod._SCAN_LOCK:  # 学習用の走査が動いている状態
+        assert env.client.get("/api/library/tree").json()["summary"]["n_images"] == 3
+        assert env.lib_store().summary().n_unhashed == 3
+
+
+def test_training_samples_reports_scan_progress(env: Env) -> None:
+    for i in range(3):
+        make_image(env.library / "A" / f"{i}.png", i)
+    events: list[tuple[int, int, str]] = []
+    env.lib_store().training_samples(lambda d, t, p: events.append((d, t, p)))
+    assert events[0] == (0, 3, "scan") and events[-1] == (3, 3, "scan")

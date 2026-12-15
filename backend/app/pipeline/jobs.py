@@ -55,7 +55,7 @@ def make_train_job(
     writer: PredictionWriter,
 ) -> JobFn:
     def job(on_progress: ProgressFn) -> dict[str, Any]:
-        samples = library.training_samples()
+        samples = library.training_samples(on_progress)
         signature = features.signature()
         refs = [s.ref for s in samples]
         result = features.get_or_compute(refs, on_progress)
@@ -147,10 +147,9 @@ def make_classify_job(
 def build_train_summary(
     library: LibraryIndex, features: FeatureStore, models: ModelStore
 ) -> TrainSummary:
+    # 要求の中ではハッシュを計算しない（大きなライブラリでは数十分かかる）。未計算の画像は未キャッシュに数える
     s = library.summary()
-    samples = library.training_samples()
-    shas = {x.ref.sha256 for x in samples}
-    n_uncached = sum(1 for sha in shas if not features.has(sha))
+    n_uncached = s.n_unhashed + sum(1 for sha in s.sha256s if not features.has(sha))
     current = models.current()
     # 前回の学習に使った sha の一覧は持たないため、枚数の差で近似する（減った場合は 0）
     new = max(0, s.n_images - current.n_images) if current else s.n_images

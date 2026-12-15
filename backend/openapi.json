@@ -2692,6 +2692,7 @@
               {
                 "type": "string",
                 "enum": [
+                  "scan",
                   "extract",
                   "fit",
                   "evaluate",

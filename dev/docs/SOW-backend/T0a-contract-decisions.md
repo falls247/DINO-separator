@@ -72,7 +72,7 @@ JobFn = Callable[[ProgressFn], dict[str, Any] | None]   # 戻り値はジョブ�
 | `Trainer`（TC） | `fit(samples: Sequence[TrainingSample], features: Mapping[str, ImageFeatures], signature: FeatureSignature, on_progress: ProgressFn \| None = None) -> ModelBundle` | 返す bundle は `version=0`、成果物は data_dir 配下の一時フォルダ。データ不足は `AppError(NOT_ENOUGH_DATA)` |
 | `ModelStore`（TC） | `save(bundle) -> ModelBundle`（版番号を振って返す。使用中にはしない）、`activate(version: int) -> bool`（使用中が変わったら True）、`current() -> ModelBundle \| None`、`list() -> list[ModelBundle]`、`get(version: int) -> ModelBundle \| None`、`is_usable(bundle) -> tuple[bool, str \| None]` | 使用不可の版を `activate` すると `AppError(MODEL_NOT_READY)` |
 | `Predictor`（TC） | `predict(features: ImageFeatures, bundle: ModelBundle, top_k: int) -> Prediction` | τ1・τ2 は `Settings` の値、None なら `bundle.thresholds` |
-| `LibraryIndex`（TD） | `training_samples() -> list[TrainingSample]`、`summary() -> LibrarySummary` | 呼ぶたびに再走査。`LibrarySummary` は分類対象数・振り分け先数・画像数・警告（TD が型を定義して contracts に置く。T0 が雛形を用意） |
+| `LibraryIndex`（TD） | `training_samples(on_progress: ProgressFn \| None = None) -> list[TrainingSample]`、`summary() -> LibrarySummary` | 呼ぶたびに再走査。`training_samples` は未計算の画像のハッシュを計算する（進捗は phase=scan）。`summary` はファイルを開かず、未計算の画像は `n_unhashed` に数え、計算済みの sha256 を `sha256s` で返す。`LibrarySummary` は分類対象数・振り分け先数・画像数・警告（TD が型を定義して contracts に置く。T0 が雛形を用意） |
 | `InboxIndex`（TD） | `pending(item_ids: Sequence[str] \| None) -> list[tuple[str, ImageRef]]`、`mark_predicted(item_id: str, flags: frozenset[str]) -> None`、`reset_predictions() -> None`、`active_item_ids() -> set[str]` | 下記 5節 |
 | `PredictionReader`（TE） | `get_many(item_ids: Sequence[str]) -> dict[str, Prediction]` | 古い版の結果も `stale=True` で返す |
 | `PredictionWriter`（TE） | `put(item_id: str, prediction: Prediction) -> None`、`invalidate_all() -> None`、`prune(keep_item_ids: set[str]) -> None` | `invalidate_all()` は、受信箱にない項目の結果を消し、残りを stale にし、`InboxIndex.reset_predictions()` を呼ぶ（この順序。取り消しで戻った項目を再分類の対象にするため）。`get_many` は結果のある項目だけを返す |
@@ -161,7 +161,7 @@ ADR-008 の一覧に、次を加える。
 
 // GET /api/jobs/{id}
 { "id": "job_...", "kind": "train", "state": "running",
-  "progress": { "done": 120, "total": 1500, "phase": "extract | fit | evaluate | predict" },
+  "progress": { "done": 120, "total": 1500, "phase": "scan | extract | fit | evaluate | predict" },
   "error": null, "result": null, "created_at": "...", "started_at": "...", "finished_at": null }
 // GET /api/jobs/{id}/events：SSE。イベント名は "job"、data はジョブ JSON（上と同じ形）。接続時に1件、
 //   以降は変化時に最短 200ms 間隔で送り、succeeded・failed の送信後に閉じる

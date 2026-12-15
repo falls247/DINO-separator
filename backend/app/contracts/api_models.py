@@ -23,7 +23,7 @@ OperationType = Literal["save", "save_unknown"]
 DestArea = Literal["library", "unknown"]
 JobKindName = Literal["train", "classify"]
 JobStateName = Literal["queued", "running", "succeeded", "failed"]
-JobPhaseName = Literal["extract", "fit", "evaluate", "predict"]
+JobPhaseName = Literal["scan", "extract", "fit", "evaluate", "predict"]
 Stage2Method = Literal["logreg", "knn", "none"]
 
 

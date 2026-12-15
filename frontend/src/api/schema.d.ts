@@ -600,7 +600,7 @@ export interface components {
             /** Total */
             total: number;
             /** Phase */
-            phase?: ("extract" | "fit" | "evaluate" | "predict") | null;
+            phase?: ("scan" | "extract" | "fit" | "evaluate" | "predict") | null;
         };
         /** JobResponse */
         JobResponse: {

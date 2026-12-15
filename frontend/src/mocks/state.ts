@@ -212,6 +212,11 @@ export class MockDb {
     if ((body.ui.page_size ?? 200) < 1) throw bad('[ui.page_size] 一覧の表示件数は 1 以上');
     const reextract =
       body.extractor.model_id !== this.settings.extractor.model_id || (body.extractor.model_path ?? null) !== (this.settings.extractor.model_path ?? null) || (body.extractor.long_side ?? 768) !== (this.settings.extractor.long_side ?? 768);
+    for (const p of body.training.excluded ?? []) {
+      const parts = p.replace(/\\/g, '/').split('/').filter(Boolean);
+      if (parts.includes('..')) throw bad(`[training.excluded] invalid relative path: '${p}'`);
+      if (parts.some((x) => x.startsWith('.'))) throw bad(`[training.excluded] hidden folder cannot be excluded: '${p}'`);
+    }
     const next = normalizeSettings(body);
     next.training.excluded = this.normalizeExclusions(next.training.excluded ?? []);
     this.settings = next;
@@ -233,7 +238,8 @@ export class MockDb {
   /* ---------- ライブラリ ---------- */
 
   private normalizeExclusions(paths: string[]): string[] {
-    const set = [...new Set(paths.map((p) => p.replace(/^\/+|\/+$/g, '')))].filter((p) => p && this.folders.has(p)).sort();
+    // 実 API と同じく、存在しないフォルダも受け付ける
+    const set = [...new Set(paths.map((p) => p.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')))].filter(Boolean).sort();
     return set.filter((p) => !set.some((q) => q !== p && p.startsWith(q + '/')));
   }
 

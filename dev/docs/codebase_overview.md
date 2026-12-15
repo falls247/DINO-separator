@@ -73,7 +73,7 @@
 | `backend/migrations/` | `NNN_<トラック>_<名前>.sql`。番号帯は T0a 8節 | 各トラック |
 | `backend/openapi.json` | フロントの型生成の元 | T0（生成物） |
 | `frontend/src/api/` | `client.ts`（fetch、`ApiError`、`patchSettings`）、`queries.ts`（TanStack Query）、`schema.d.ts`（`npm run gen:api` の生成物） | frontend |
-| `frontend/src/features/` | 画面（library、training、inbox、history、settings）。ツリーの連動は `library/treeLogic.ts`、受信箱の操作は `inbox/useInboxActions.ts` | frontend |
+| `frontend/src/features/` | 画面（library、training、inbox、history、settings）。ツリーの連動は `library/treeLogic.ts`、受信箱の操作は `inbox/useInboxActions.ts`、設定画面の対象外フォルダ欄は `settings/ExclusionsField.tsx` | frontend |
 | `frontend/src/hooks/useJob.ts` | ジョブ進捗の購読（SSE、切断時はポーリング） | frontend |
 | `frontend/src/mocks/` | `state.ts`（モックの状態とロジック。MSW に依存しない）、`handlers.ts`（MSW の薄い層） | frontend |
 | `frontend/e2e/` | Playwright（モック使用）の通しテスト | frontend |
@@ -131,7 +131,7 @@
 | テスト | 守るもの |
 |---|---|
 | `tests/unit/t0/test_contracts_smoke.py` | フェイク構成で全 API が応答する、エラー形式 `{code, message}`、マイグレーションの順序と冪等性 |
-| `tests/unit/ta/test_config.py` | config.toml のコメント保持、手編集の反映、不正時の起動停止、.bak、PUT の検証 |
+| `tests/unit/ta/test_config.py` | config.toml のコメント保持、手編集の反映、不正時の起動停止、.bak、PUT の検証、設定 API からの除外の変更と拒否（隠しフォルダ・temp） |
 | `tests/unit/ta/test_paths.py` | `..`・絶対パス・Windows 形式・シンボリックリンクによる脱出の拒否、フォルダ名の検証 |
 | `tests/unit/ta/test_jobs.py` | 直列実行、失敗の記録、再起動時の後始末、重複投入 |
 | `tests/unit/tb/test_preprocess.py` | 縦長・横長・正方形・極端な比率・小画像・透過・白黒・EXIF で、16 の倍数と比率の維持、タイルの被覆 |
@@ -139,11 +139,11 @@
 | `tests/unit/tb/test_local_model.py` | パス指定の読み込み（小さな DINOv3 を CPU で）、次元と L2 正規化、前処理設定なしの既定値、フォルダ・config・重みがない場合のエラー、識別子とキャッシュ |
 | `tests/unit/tb/test_dino_gpu.py`（gpu） | 実モデルの出力が L2 正規化され、同じ画像で同じ結果になる |
 | `tests/unit/td/test_files_safety.py` | 上書きしない・連番、範囲外の保存先の拒否、別ドライブ移動、取り消しの正常系と失敗系、削除箇所が1つだけであること |
-| `tests/unit/td/test_library.py` | 走査（多階層・壊れた画像・隠しファイル・日本語名）、除外の継承、該当なし保存先の除外、保存した画像が次の学習用サンプルに入る、中断した走査のハッシュが残る、同時の走査で二重に計算しない、ツリー・要約がファイルを開かずロックで待たない、phase=scan の進捗、正解ルートを切り替えて戻してもハッシュを再計算しない |
+| `tests/unit/td/test_library.py` | 走査（多階層・壊れた画像・隠しファイル・日本語名）、除外の継承、該当なし保存先の除外、保存した画像が次の学習用サンプルに入る、中断した走査のハッシュが残る、同時の走査で二重に計算しない、ツリー・要約がファイルを開かずロックで待たない、phase=scan の進捗、正解ルートを切り替えて戻してもハッシュを再計算しない、除外フォルダの中身を学習の走査で読まない（ツリーには出る） |
 | `tests/unit/td/test_inbox_images.py` | アップロード（連番・形式不一致・上限超過）、一覧の絞り込み、サムネイル |
 | `tests/unit/tc/test_tc.py` | 合成データでの正解率、サブフォルダが独立した候補になる、少数クラスの k 近傍法、unknown・mixed、再現性、版管理 |
 | `tests/integration/test_pipeline_e2e.py` | 除外 → 学習 → アップロード → 分類 → 保存 → 再学習、キャッシュの再利用、stale と再分類、版の切り替え、取り消し後の再分類、設定変更で使用不可、MODEL_NOT_READY、応答の型 |
-| `frontend/src/**/*.test.ts(x)` | ツリーのチェック連動、選択状態、キー割り当て、グリッド移動、保留率の目安、設定エラーの分解 |
+| `frontend/src/**/*.test.ts(x)` | 設定画面の対象外フォルダ欄の追加・削除、ツリーのチェック連動、選択状態、キー割り当て、グリッド移動、保留率の目安、設定エラーの分解 |
 | `frontend/e2e/flow.spec.ts` | 除外設定 → 学習 → アップロード → 分類 → 保存 → 取り消し（モック） |
 | `frontend/e2e-real/flow.spec.ts` | 実バックエンドで、上の流れに加えて該当なし保存と取り消し、ファイルが実際に移動・復元されること |
 | `frontend/e2e-real/persist.spec.ts` | バックエンドの再起動後も配色・除外・該当なし保存先が config.toml に残り、`/` の静的配信で画面に反映される |
@@ -189,9 +189,9 @@
 - 正解ルート内の該当なし保存先は、ツリーで配下すべてに `is_unknown_dest` を付け、学習・候補・合計から常に除く。正解ルート外なら `images` に登録しない
 - temp は正解ルートの配下に置いてよい。`LibraryStore.scan` は temp の中に入らないので、temp の画像は学習・ツリー・候補・枚数に出ない（T0a 11節）。temp の中にはフォルダを作れず、temp への保存も拒否する
 - 走査はシンボリックリンクを辿らず、隠しファイル・隠しフォルダを除く。フォルダ作成は親が無ければ NOT_FOUND（上位を作らない）
-- 走査は2種類。軽い走査（`scan()`。ツリー・`summary`）はフォルダを `WALK_WORKERS` 本で並列に列挙するだけで、ファイルを開かず stat もしない（9P 越しの E: で 9.6 万枚が stat ありで 98 秒、なしで 15 秒、8 並列で 4 秒）。sha256 は images テーブルの値をパスで引く。重い走査（`scan(hash_missing=True)`。`training_samples` だけ）は stat して未計算・変更済みの画像のハッシュを計算する（初回は大きなライブラリで数十分）。HTTP 要求の中で重い走査を呼ばない
+- 走査は2種類。軽い走査（`scan()`。ツリー・`summary`）はフォルダを `WALK_WORKERS` 本で並列に列挙するだけで、ファイルを開かず stat もしない（9P 越しの E: で 9.6 万枚が stat ありで 98 秒、なしで 15 秒、8 並列で 4 秒）。sha256 は images テーブルの値をパスで引く。重い走査（`scan(hash_missing=True)`。`training_samples` だけ）は stat して未計算・変更済みの画像のハッシュを計算する（初回は大きなライブラリで数十分）。重い走査は除外フォルダと正解ルート内の該当なし保存先に入らない（`_walk(skip=...)`。ファイルを読まない）。軽い走査は除外フォルダも列挙する（ツリーで除外を外せるように）。HTTP 要求の中で重い走査を呼ばない
 - 軽い走査では、壊れた画像も拡張子で数え（`unreadable` に出るのはフォルダの読み込み失敗だけ）、重複の警告はハッシュ計算済みの画像だけで判定する。壊れた画像は学習時に外れる
-- 重い走査は、計算したハッシュを `FLUSH_EVERY` 件か `FLUSH_SECONDS` 秒ごとに images へ書く。中断しても次は続きから計算する。消えた画像の行を消すのは最後まで終えたときだけで、消すのは今の正解ルートの配下の行だけ（`_stale_rows`。配下の判定は `Path.is_relative_to`）。正解ルートの外の行は残すので、正解ルートを戻しても再計算しない。代わりに images には古い正解ルートの行が溜まり、`_walk` が毎回全行を読む。重い走査だけをモジュールの `_SCAN_LOCK` で直列化する（`LibraryStore` は要求ごとに作られるため）。軽い走査はロックを取らないので、学習中もツリーが開ける
+- 重い走査は、計算したハッシュを `FLUSH_EVERY` 件か `FLUSH_SECONDS` 秒ごとに images へ書く。中断しても次は続きから計算する。消えた画像の行を消すのは最後まで終えたときだけで、消すのは今の正解ルートの配下の行だけ（`_stale_rows`。配下の判定は `Path.is_relative_to`）。正解ルートの外の行と、入らなかったフォルダ（除外・該当なし保存先）の行は残すので、正解ルートを戻したり除外を外したりしても再計算しない。代わりに images には古い正解ルートの行が溜まり、`_walk` が毎回全行を読む。重い走査だけをモジュールの `_SCAN_LOCK` で直列化する（`LibraryStore` は要求ごとに作られるため）。軽い走査はロックを取らないので、学習中もツリーが開ける
 
 - Trainer と Predictor は `ClassifierArtifact`・`rank_destinations` を共有する。交差検証の評価と本番の予測を同じ関数で計算するため、片方だけ変えない。joblib は `app.ml.trainer.ClassifierArtifact` を pickle しているので、クラスを改名・移動すると既存の版が読めなくなる
 - 学習の `fit` 内で BLAS スレッドを 4 に制限している（多すぎると lbfgs が数倍遅くなる）。L2 正規化特徴では C が小さいと過小適合するため、C の候補は 10 以上
@@ -207,7 +207,8 @@
 - `DINO_SEPARATOR_FAKE_FEATURES=1` の特徴・分類器は `model_id=fake:color` で区別されるが、同じ `data_dir` を共有する
 - このマシンは CUDA が使えるため、`uv run pytest` を `-m "not gpu"` なしで実行すると GPU テストが走る（重みのダウンロードを伴う）
 
-- フロントの設定 API は全置換なので、常に `patchSettings`（GET → 変更 → PUT）を使う。除外設定は `PUT /api/library/exclusions` と `settings.training.excluded` の両方に現れるため、保存後は settings と tree の両方のキャッシュを無効にする
+- フロントの設定 API は全置換なので、常に `patchSettings`（GET → 変更 → PUT）を使う。除外設定は `PUT /api/library/exclusions`（ライブラリ画面）と `settings.training.excluded`（設定画面の対象外フォルダ欄）の両方に現れるため、保存後は settings と tree の両方のキャッシュを無効にする。設定画面は除外を変えていなければ、保存直前の最新値をそのまま送る（ライブラリ画面の変更を上書きしない）
+- 除外の検証は2経路で同じにする。`LibraryStore.set_exclusions`（範囲外・隠しフォルダ）と `config.range_problems`（`..`・絶対パス・隠しフォルダ）、`ConfigSettings._excluded_problems`（temp と同じ場所・その配下）。存在しないフォルダは受け付ける
 - 配色は設定 API にだけ保存する（`ThemeSync`、`ThemeToggle`）。ブラウザの localStorage に保存しない（モックだけは `mock:config.toml` に写す）
 - ホットキーは入力欄・モーダル・ボタンにフォーカスがあるあいだ止める。Ctrl+Z は実行中の操作の結果（操作 ID）が揃うまで待つ
 - モックは `VITE_USE_MOCK=1` のときだけ動的 import され、本番ビルドには入らない（`public/mockServiceWorker.js` だけは dist に入るが、モック無効時は動かない）。モックの状態はページの再読み込みで初期化される

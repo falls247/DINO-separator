@@ -287,3 +287,32 @@ def test_switching_library_root_keeps_hashes(env: Env, monkeypatch: pytest.Monke
         paths = {r["path"] for r in conn.execute("SELECT path FROM images")}
     assert str(root_a / "A" / "0.png") not in paths  # 配下の消えた画像の行は消す
     assert str(root_b / "B" / "x.png") in paths
+
+
+def test_excluded_folder_is_not_hashed(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    """除外フォルダは学習の走査で中身を読まない。ツリーには出る。外すと計算し、戻しても行は残る。"""
+    for i in range(2):
+        make_image(env.library / "A" / f"{i}.png", i)
+        make_image(env.library / "X" / "sub" / f"{i}.png", 10 + i)
+    env.settings.set_excluded_paths(["X"])
+    calls: list[Path] = []
+    real = library_mod.sha256_file
+    monkeypatch.setattr(library_mod, "sha256_file", lambda p: (calls.append(p), real(p))[1])
+
+    assert {s.dest_path for s in env.lib_store().training_samples()} == {"A"}
+    assert all("X" not in p.parts for p in calls)
+    tree = env.client.get("/api/library/tree").json()
+    assert _node(tree, "X/sub")["direct_count"] == 2  # 中身はツリーに出る（除外を外せる）
+    assert _node(tree, "X/sub")["excluded_by_parent"] is True
+    assert tree["summary"]["n_images"] == 2
+    s = env.lib_store().summary()
+    assert (s.n_images, s.n_unhashed, s.n_destinations) == (2, 0, 1)
+
+    env.settings.set_excluded_paths([])
+    assert len(env.lib_store().training_samples()) == 4
+    assert len(calls) == 4  # 外したら計算する
+    env.settings.set_excluded_paths(["X"])
+    env.lib_store().training_samples()
+    env.settings.set_excluded_paths([])
+    env.lib_store().training_samples()
+    assert len(calls) == 4  # 除外中の走査で X の行を消していない

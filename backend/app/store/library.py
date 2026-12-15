@@ -10,7 +10,7 @@ import os
 import threading
 import time
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Sequence, Set
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -84,7 +84,7 @@ def normalize_rel(path: str) -> str:
     return path.strip().replace("\\", "/").strip("/")
 
 
-def _covered(path: str, roots: set[str]) -> bool:
+def _covered(path: str, roots: Set[str]) -> bool:
     """path が roots のいずれか、またはその配下か。"""
     parts = path.split("/")
     return any("/".join(parts[:i]) in roots for i in range(1, len(parts) + 1))
@@ -149,12 +149,15 @@ class LibraryStore:
         振り分け先・ツリーに混ぜないため）。
         """
         if not hash_missing:
-            return self._walk(with_stat=False)
+            return self._walk(with_stat=False)  # 除外フォルダも列挙する（ツリーで除外を外せるように）
         with _SCAN_LOCK:  # 重い走査だけ直列化する（軽い走査をハッシュ計算の後ろで待たせない）
             return self._hash_scan(on_progress)
 
-    def _walk(self, *, with_stat: bool) -> LibraryScan:
-        """フォルダを並列に列挙する（9P などの遅いファイルシステムでは往復の待ちが支配的なため）。"""
+    def _walk(self, *, with_stat: bool, skip: frozenset[str] = frozenset()) -> LibraryScan:
+        """フォルダを並列に列挙する（9P などの遅いファイルシステムでは往復の待ちが支配的なため）。
+
+        skip（正解ルートからの相対パス）の配下には入らない。
+        """
         root = self._root()
         result = LibraryScan()
         if not root.is_dir():
@@ -182,7 +185,8 @@ class LibraryStore:
                         continue  # リンクは辿らない（範囲外を読まない・二重計上しない）
                     if entry.is_dir(follow_symlinks=False):
                         sub = f"{rel}/{entry.name}" if rel else entry.name
-                        if sub != temp_rel:  # temp は走査しない（学習・候補・ツリーから外す）
+                        # temp は走査しない（学習・候補・ツリーから外す）
+                        if sub != temp_rel and not _covered(sub, skip):
                             out.folders.append((Path(entry.path), sub))
                         continue
                     if not rel or not entry.is_file(follow_symlinks=False):
@@ -223,7 +227,11 @@ class LibraryStore:
             upserts.clear()
 
     def _hash_scan(self, on_progress: ProgressFn | None) -> LibraryScan:
-        scan = self._walk(with_stat=True)
+        # 除外フォルダと該当なし保存先は学習に使わないので、中に入らない（stat もハッシュもしない）
+        root = self._root()
+        unknown = self._unknown_rel(root)
+        skip = frozenset(self.excluded_set() | ({unknown} if unknown is not None else set()))
+        scan = self._walk(with_stat=True, skip=skip)
         todo = [i for i in scan.images if i.sha256 is None]
         total = len(todo)
         if on_progress is not None:
@@ -252,7 +260,8 @@ class LibraryStore:
                 on_progress(n, total, "scan")
                 last_report = now
         # 消えた画像の行は、走査を最後まで終えたときだけ消す（途中で止まった走査では判断できない）
-        stale = [(p,) for p in _stale_rows(scan, self._root(), failed)]
+        # 入らなかったフォルダの行は残す（除外を外したときに再計算しない）
+        stale = [(p,) for p in _stale_rows(scan, root, failed, [root / s for s in skip])]
         with self._db.transaction() as conn:
             conn.executemany(_UPSERT_SQL, upserts)
             conn.executemany("DELETE FROM images WHERE path = ?", stale)

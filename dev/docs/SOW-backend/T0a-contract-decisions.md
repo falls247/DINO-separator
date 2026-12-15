@@ -227,3 +227,11 @@ DINOv3 の重みを Hugging Face から直接取らず、ローカルのフォ�
 - 検証：PUT 時、`model_path` が指定されていれば、存在するフォルダで `config.json` を含むこと。不正なら `INVALID_SETTINGS`。起動時・稼働中に見つからない場合は止めずに warnings に出す（ドライブ未接続に備える）
 - `requires_reextract`：`model_id`・`long_side` に加えて、`model_path` が変わったときも true
 - 抽出器は実行デバイスを引数で受ける（`None` は CUDA があれば CUDA）。設定項目にはしない。単体テストは CPU で動かす
+
+## 11. temp を正解ルートの配下に置く（2026-12-15 追加）
+
+TA-1 の「正解ルートと temp が互いを含まないこと」を緩める。
+
+- temp は正解ルートの配下に置いてよい。temp と正解ルートが同じ場所、または正解ルートが temp の配下にある場合は、これまでどおり `INVALID_SETTINGS`（`[paths.temp_dir]`）
+- 正解ルートの走査（TD の `LibraryStore.scan`）は temp フォルダの中に入らない。temp とその下の画像・フォルダは、学習用サンプル、フォルダツリー、枚数、分類対象、振り分け先の候補のどれにも出ない
+- temp の中には新規フォルダを作れない（`PATH_OUT_OF_ROOT`）。temp を保存先にする移動は、もともと拒否している

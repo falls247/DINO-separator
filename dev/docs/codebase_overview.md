@@ -187,6 +187,7 @@
 - 同期・移動・取り消し・アップロードはプロセス内の `FILE_LOCK`（RLock）で直列化する。複数プロセスでの起動は想定しない
 - TD のルーターは `Container.inbox_index` を使わず、要求ごとに `InboxStore` を組み立てる。配線では同じ DB を共有する `InboxStore` を `inbox_index` に入れる（別の実体を入れると状態がずれる）
 - 正解ルート内の該当なし保存先は、ツリーで配下すべてに `is_unknown_dest` を付け、学習・候補・合計から常に除く。正解ルート外なら `images` に登録しない
+- temp は正解ルートの配下に置いてよい。`LibraryStore.scan` は temp の中に入らないので、temp の画像は学習・ツリー・候補・枚数に出ない（T0a 11節）。temp の中にはフォルダを作れず、temp への保存も拒否する
 - 走査はシンボリックリンクを辿らず、隠しファイル・隠しフォルダを除く。フォルダ作成は親が無ければ NOT_FOUND（上位を作らない）
 
 - Trainer と Predictor は `ClassifierArtifact`・`rank_destinations` を共有する。交差検証の評価と本番の予測を同じ関数で計算するため、片方だけ変えない。joblib は `app.ml.trainer.ClassifierArtifact` を pickle しているので、クラスを改名・移動すると既存の版が読めなくなる

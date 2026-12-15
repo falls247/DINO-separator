@@ -83,9 +83,21 @@ class LibraryStore:
             return None
         return dest.relative_to(root).as_posix()
 
+    def _temp_rel(self, root: Path) -> str | None:
+        """temp フォルダが正解ルートの配下にある場合のその相対パス。外なら None。"""
+        temp = self._settings.temp_dir.resolve()
+        if temp == root or not temp.is_relative_to(root):
+            return None
+        return temp.relative_to(root).as_posix()
+
     def scan(self) -> LibraryScan:
-        """正解ルートを再帰走査する。(パス, サイズ, 更新時刻) が同じ画像のハッシュは再計算しない。"""
+        """正解ルートを再帰走査する。(パス, サイズ, 更新時刻) が同じ画像のハッシュは再計算しない。
+
+        temp フォルダが正解ルートの配下にあれば、その中には入らない（受信箱の画像を正解データ・
+        振り分け先・ツリーに混ぜないため）。
+        """
         root = self._root()
+        temp_rel = self._temp_rel(root)
         result = LibraryScan()
         if not root.is_dir():
             return result
@@ -114,6 +126,8 @@ class LibraryStore:
                         continue  # リンクは辿らない（範囲外を読まない・二重計上しない）
                     if entry.is_dir(follow_symlinks=False):
                         sub = f"{rel}/{entry.name}" if rel else entry.name
+                        if sub == temp_rel:
+                            continue  # temp は走査しない（学習・候補・ツリーから外す）
                         result.folders.append(sub)
                         stack.append((Path(entry.path), sub))
                         continue
@@ -298,6 +312,9 @@ class LibraryStore:
         if not parent_abs.is_dir():
             raise AppError("NOT_FOUND", f"parent folder not found: {parent}")
         target = parent_abs / clean
+        temp = self._settings.temp_dir.resolve()
+        if target.resolve() == temp or target.resolve().is_relative_to(temp):
+            raise AppError("PATH_OUT_OF_ROOT", f"cannot create a folder in the temp folder: {parent}")
         created = True
         try:
             target.mkdir()

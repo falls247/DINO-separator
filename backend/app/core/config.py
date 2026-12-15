@@ -380,8 +380,12 @@ class ConfigSettings:
                 out.append(f"[extractor.model_path] folder does not exist: {mp}")
             elif not (mp / "config.json").is_file():
                 out.append(f"[extractor.model_path] config.json not found in: {mp}")
-        if _is_nested(lib.resolve(), tmp.resolve()):
-            out.append("[paths] library_root and temp_dir must not contain each other")
+        # temp は正解ルートの配下に置いてよい（走査で除外する）。同じ場所と、正解ルートが temp の配下は不可
+        lib_r, tmp_r = lib.resolve(), tmp.resolve()
+        if lib_r == tmp_r:
+            out.append("[paths.temp_dir] temp_dir must not be the same folder as library_root")
+        elif tmp_r in lib_r.parents:
+            out.append("[paths.temp_dir] temp_dir must not contain library_root")
         if unk is not None and _is_nested(unk.resolve(), tmp.resolve()):
             out.append("[paths] unknown_dest and temp_dir must not overlap")
         return out

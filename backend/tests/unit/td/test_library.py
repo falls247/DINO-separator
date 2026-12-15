@@ -59,7 +59,9 @@ def test_exclusion_applies_to_children_and_samples(env: Env) -> None:
         make_image(lib / "A" / f"a{i}.png", i)
         make_image(lib / "A" / "sub" / f"s{i}.png", 10 + i)
         make_image(lib / "B" / f"b{i}.png", 20 + i)
-    res = env.client.put("/api/library/exclusions", json={"excluded": ["A/", "A\\sub", "gone/x", ""]})
+    res = env.client.put(
+        "/api/library/exclusions", json={"excluded": ["A/", "A\\sub", "gone/x", ""]}
+    )
     assert res.status_code == 200
     assert res.json()["excluded"] == ["A", "A/sub", "gone/x"]  # 消えたフォルダも受け付ける
     assert env.settings.excluded_paths() == ["A", "A/sub", "gone/x"]
@@ -93,7 +95,9 @@ def test_hash_is_reused_when_unchanged(env: Env, monkeypatch: pytest.MonkeyPatch
     assert len(calls) == 3
     assert [s.ref.sha256 for s in store.training_samples()] == [s.ref.sha256 for s in first]
     assert len(calls) == 3  # 2回目は再計算しない
-    make_image(env.library / "A" / "0.png", 99)  # 内容変更（更新時刻・サイズが変わる前提で時刻を進める）
+    make_image(
+        env.library / "A" / "0.png", 99
+    )  # 内容変更（更新時刻・サイズが変わる前提で時刻を進める）
     os.utime(env.library / "A" / "0.png", ns=(1, 1))
     store.training_samples()
     assert len(calls) == 4
@@ -151,3 +155,26 @@ def test_unknown_dest_inside_library_is_never_trained(env: Env) -> None:
     assert _node(tree, "A")["is_unknown_dest"] is False
     assert tree["root"]["total_count"] == 2
     assert {s.target for s in env.lib_store().training_samples()} == {"A"}
+
+
+def test_temp_inside_library_is_not_training_data(env: Env) -> None:
+    lib = env.library
+    for i in range(2):
+        make_image(lib / "A" / f"{i}.png", i)
+    env.settings.temp_dir = lib / "inbox"  # 正解ルート直下に temp を置く
+    make_image(env.temp / "new.png", 50)
+    make_image(env.temp / "sub" / "deep.png", 51)  # temp の下のフォルダも学習に入れない
+    tree = env.client.get("/api/library/tree").json()
+    assert [c["path"] for c in tree["root"]["children"]] == ["A"]
+    assert tree["root"]["total_count"] == 2 and tree["summary"]["n_targets"] == 1
+    assert {s.target for s in env.lib_store().training_samples()} == {"A"}
+    # temp の中にはフォルダを作れず、temp を保存先にもできない。受信箱には普通に並ぶ
+    r = env.client.post("/api/library/folders", json={"parent": "inbox", "name": "x"})
+    assert r.status_code == 400 and r.json()["code"] == "PATH_OUT_OF_ROOT"
+    item = env.item_id("new.png")
+    res = env.client.post(
+        "/api/items/actions",
+        json={"actions": [{"item_id": item, "type": "save", "dest_path": "inbox"}]},
+    ).json()["results"][0]
+    assert res["ok"] is False and res["code"] == "PATH_OUT_OF_ROOT"
+    assert (env.temp / "new.png").is_file()

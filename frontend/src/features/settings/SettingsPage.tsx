@@ -117,7 +117,7 @@ export function SettingsPage() {
           <Field k="paths.library_root" label="正解ルート" hint="バックエンドが動くマシン上のパス。Windows のパス（例：D:\\images\\library）をそのまま入力できる。">
             <input aria-label="正解ルート" className={`${inputCls} w-full font-mono`} value={cur.paths.library_root} onChange={(e) => update((s) => ({ ...s, paths: { ...s.paths, library_root: e.target.value } }))} />
           </Field>
-          <Field k="paths.temp_dir" label="temp フォルダ" hint="分類前の画像を置く場所（アップロード先）。Windows のパス（例：D:\\images\\library）をそのまま入力できる。">
+          <Field k="paths.temp_dir" label="temp フォルダ" hint="分類前の画像を置く場所（アップロード先）。正解ルートの中に置いてもよい（その中の画像は学習にも保存先の候補にも使わない）。Windows のパス（例：D:\\images\\library）をそのまま入力できる。">
             <input aria-label="temp フォルダ" className={`${inputCls} w-full font-mono`} value={cur.paths.temp_dir} onChange={(e) => update((s) => ({ ...s, paths: { ...s.paths, temp_dir: e.target.value } }))} />
           </Field>
           <Field k="paths.unknown_dest" label="該当なし保存先" hint="未設定なら「該当なしフォルダへ保存」は使えない。正解ルート配下に置くと、そのフォルダは常に学習対象外になる。Windows のパス（例：D:\\images\\library）をそのまま入力できる。">

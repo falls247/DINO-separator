@@ -51,7 +51,7 @@ def test_update_keeps_comments_backup_and_persists(env: Path, cfg: ConfigSetting
     "mutate",
     [
         lambda b, e: setattr(b.paths, "library_root", str(e / "nope")),
-        lambda b, e: setattr(b.paths, "temp_dir", str(e / "library" / "sub")),
+        lambda b, e: setattr(b.paths, "temp_dir", str(e / "library")),  # 正解ルートと同じ場所
         lambda b, e: setattr(b.paths, "unknown_dest", str(e / "temp")),
         lambda b, e: setattr(b.classifier, "tau1", 1.5),
         lambda b, e: setattr(b.training, "excluded", ["../x"]),
@@ -209,3 +209,22 @@ def test_windows_style_library_root(env: Path, monkeypatch: pytest.MonkeyPatch) 
     with pytest.raises(AppError) as ei:
         cfg.update(body)
     assert ei.value.code == "INVALID_SETTINGS"
+
+
+@pytest.mark.parametrize(
+    ("lib", "tmp", "ok"),
+    [("lib", "lib/temp", True), ("lib", "lib", False), ("lib/sub", "lib", False), ("lib", "other", True)],
+)
+def test_temp_may_be_inside_library(tmp_path: Path, lib: str, tmp: str, ok: bool) -> None:
+    cfg = ConfigSettings(tmp_path / "config.toml", check_interval=0)
+    for d in {lib, tmp}:
+        (tmp_path / d).mkdir(parents=True, exist_ok=True)
+    body = cfg.snapshot().settings.model_copy(deep=True)
+    body.paths.library_root, body.paths.temp_dir = lib, tmp
+    if ok:
+        cfg.update(body)
+        assert cfg.temp_dir == tmp_path / tmp
+    else:
+        with pytest.raises(AppError) as ei:
+            cfg.update(body)
+        assert "[paths.temp_dir]" in ei.value.message

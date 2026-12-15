@@ -178,3 +178,49 @@ def test_temp_inside_library_is_not_training_data(env: Env) -> None:
     ).json()["results"][0]
     assert res["ok"] is False and res["code"] == "PATH_OUT_OF_ROOT"
     assert (env.temp / "new.png").is_file()
+
+
+def test_interrupted_scan_keeps_hashes(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    """途中で止まった走査でも計算済みのハッシュは残り、次の走査で再計算しない。"""
+    for i in range(6):
+        make_image(env.library / "A" / f"{i}.png", i)
+    store = env.lib_store()
+    monkeypatch.setattr(library_mod, "FLUSH_EVERY", 2)
+    calls: list[Path] = []
+    real = library_mod.sha256_file
+
+    def failing(p: Path) -> str:
+        if len(calls) == 4:
+            raise RuntimeError("interrupted")
+        calls.append(p)
+        return real(p)
+
+    monkeypatch.setattr(library_mod, "sha256_file", failing)
+    with pytest.raises(RuntimeError):
+        store.training_samples()
+    assert len(calls) == 4
+    monkeypatch.setattr(library_mod, "sha256_file", lambda p: (calls.append(p), real(p))[1])
+    assert len(store.training_samples()) == 6
+    assert len(calls) == 6  # 残りの2枚だけ計算する
+
+
+def test_concurrent_scans_hash_once(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    """同時に来た走査は直列になり、同じ画像を二重に読まない。"""
+    import threading
+
+    for i in range(4):
+        make_image(env.library / "A" / f"{i}.png", i)
+    calls: list[Path] = []
+    real = library_mod.sha256_file
+    monkeypatch.setattr(library_mod, "sha256_file", lambda p: (calls.append(p), real(p))[1])
+    results: list[int] = []
+    threads = [
+        threading.Thread(target=lambda: results.append(len(env.lib_store().training_samples())))
+        for _ in range(3)
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert results == [4, 4, 4]
+    assert len(calls) == 4

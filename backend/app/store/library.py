@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 import os
+import threading
+import time
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -28,6 +30,20 @@ from app.contracts.types import (
 )
 from app.store.db import Database
 from app.store.fsops import has_image_ext, is_hidden, read_image_header, sha256_file
+
+# 走査はプロセス内で1本ずつ。同時に来た要求は先の走査が書いたハッシュを使う（同じ画像を二重に読まない）。
+# LibraryStore は要求ごとに作られるため、ロックはモジュールに置く。
+_SCAN_LOCK = threading.Lock()
+# 計算したハッシュは走査の途中でも書き込む。中断（要求の切断・再起動・例外）しても次の走査で再計算しない。
+FLUSH_EVERY = 200
+FLUSH_SECONDS = 5.0
+
+_UPSERT_SQL = (
+    "INSERT INTO images(path, sha256, size_bytes, mtime_ns, width, height) "
+    "VALUES (?,?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET "
+    "sha256=excluded.sha256, size_bytes=excluded.size_bytes, "
+    "mtime_ns=excluded.mtime_ns, width=excluded.width, height=excluded.height"
+)
 
 
 @dataclass(frozen=True)
@@ -96,6 +112,16 @@ class LibraryStore:
         temp フォルダが正解ルートの配下にあれば、その中には入らない（受信箱の画像を正解データ・
         振り分け先・ツリーに混ぜないため）。
         """
+        with _SCAN_LOCK:
+            return self._scan_locked()
+
+    def _flush(self, upserts: list[tuple[str, str, int, int, int, int]]) -> None:
+        if upserts:
+            with self._db.transaction() as conn:
+                conn.executemany(_UPSERT_SQL, upserts)
+            upserts.clear()
+
+    def _scan_locked(self) -> LibraryScan:
         root = self._root()
         temp_rel = self._temp_rel(root)
         result = LibraryScan()
@@ -109,6 +135,7 @@ class LibraryStore:
                 )
             }
         upserts: list[tuple[str, str, int, int, int, int]] = []
+        last_flush = time.monotonic()
         seen: set[str] = set()
         stack: list[tuple[Path, str]] = [(root, "")]
         while stack:
@@ -148,6 +175,12 @@ class LibraryStore:
                         header = read_image_header(Path(entry.path))
                         sha, w, h = sha256_file(Path(entry.path)), header.width, header.height
                         upserts.append((key, sha, st.st_size, st.st_mtime_ns, w, h))
+                        if (
+                            len(upserts) >= FLUSH_EVERY
+                            or time.monotonic() - last_flush >= FLUSH_SECONDS
+                        ):
+                            self._flush(upserts)
+                            last_flush = time.monotonic()
                 except (ValueError, OSError) as e:
                     result.unreadable.append((f"{rel}/{entry.name}", str(e)))
                     continue
@@ -155,16 +188,11 @@ class LibraryStore:
                 result.images.append(
                     ScannedImage(Path(entry.path), rel, sha, st.st_size, st.st_mtime_ns, w, h)
                 )
+        # 消えた画像の行は、走査を最後まで終えたときだけ消す（途中で止まった走査では判断できない）
         stale = [(p,) for p in cache if p not in seen]
         if upserts or stale:
             with self._db.transaction() as conn:
-                conn.executemany(
-                    "INSERT INTO images(path, sha256, size_bytes, mtime_ns, width, height) "
-                    "VALUES (?,?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET "
-                    "sha256=excluded.sha256, size_bytes=excluded.size_bytes, "
-                    "mtime_ns=excluded.mtime_ns, width=excluded.width, height=excluded.height",
-                    upserts,
-                )
+                conn.executemany(_UPSERT_SQL, upserts)
                 conn.executemany("DELETE FROM images WHERE path = ?", stale)
         result.folders.sort()
         result.images.sort(key=lambda i: (i.rel_dir, i.abs_path.name))

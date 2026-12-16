@@ -123,6 +123,8 @@ interface MockJob {
   applied: boolean;
   nImages: number;
   nUncached: number;
+  /** 中止で止まる時刻（実 API と同じく、受け付けてから次の区切りで止まる） */
+  cancelAt?: number;
 }
 
 const iso = (t: number) => new Date(t).toISOString();
@@ -212,6 +214,11 @@ export class MockDb {
     if ((body.ui.page_size ?? 200) < 1) throw bad('[ui.page_size] 一覧の表示件数は 1 以上');
     const reextract =
       body.extractor.model_id !== this.settings.extractor.model_id || (body.extractor.model_path ?? null) !== (this.settings.extractor.model_path ?? null) || (body.extractor.long_side ?? 768) !== (this.settings.extractor.long_side ?? 768);
+    for (const p of body.training.excluded ?? []) {
+      const parts = p.replace(/\\/g, '/').split('/').filter(Boolean);
+      if (parts.includes('..')) throw bad(`[training.excluded] invalid relative path: '${p}'`);
+      if (parts.some((x) => x.startsWith('.'))) throw bad(`[training.excluded] hidden folder cannot be excluded: '${p}'`);
+    }
     const next = normalizeSettings(body);
     next.training.excluded = this.normalizeExclusions(next.training.excluded ?? []);
     this.settings = next;
@@ -233,7 +240,8 @@ export class MockDb {
   /* ---------- ライブラリ ---------- */
 
   private normalizeExclusions(paths: string[]): string[] {
-    const set = [...new Set(paths.map((p) => p.replace(/^\/+|\/+$/g, '')))].filter((p) => p && this.folders.has(p)).sort();
+    // 実 API と同じく、存在しないフォルダも受け付ける
+    const set = [...new Set(paths.map((p) => p.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')))].filter(Boolean).sort();
     return set.filter((p) => !set.some((q) => q !== p && p.startsWith(q + '/')));
   }
 
@@ -312,6 +320,7 @@ export class MockDb {
       n_targets: targets.size,
       n_destinations: trainable.length,
       n_images: trainable.reduce((s, p) => s + (this.counts.get(p) ?? 0), 0),
+      n_unhashed: 0,
     };
   }
 
@@ -451,7 +460,7 @@ export class MockDb {
   /* ---------- ジョブ ---------- */
 
   startTrain(): string {
-    const running = [...this.jobs.values()].find((j) => j.kind === 'train' && !j.applied && Date.now() < j.createdAt + j.durationMs);
+    const running = [...this.jobs.values()].find((j) => j.kind === 'train' && !j.applied && j.cancelAt == null && Date.now() < j.createdAt + j.durationMs);
     if (running) return running.id;
     const s = this.librarySummary();
     if (s.n_targets < 2) throw new MockHttpError(422, 'NOT_ENOUGH_DATA', '学習対象の分類対象が2つ未満');
@@ -459,7 +468,7 @@ export class MockDb {
   }
 
   startClassify(itemIds: string[] | null): string {
-    const running = [...this.jobs.values()].find((j) => j.kind === 'classify' && !j.applied && Date.now() < j.createdAt + j.durationMs);
+    const running = [...this.jobs.values()].find((j) => j.kind === 'classify' && !j.applied && j.cancelAt == null && Date.now() < j.createdAt + j.durationMs);
     if (running) return running.id;
     if (!this.models.some((m) => m.active)) throw new MockHttpError(409, 'MODEL_NOT_READY', '分類器が未学習。先に学習を実行');
     const ids = itemIds ?? [...this.items.values()].filter((i) => i.status === 'unclassified').map((i) => i.id);
@@ -475,39 +484,62 @@ export class MockDb {
     return id;
   }
 
+  activeJobs(): Job[] {
+    return [...this.jobs.values()].map((j) => this.view(j)).filter((j) => j.state === 'queued' || j.state === 'running');
+  }
+
   getJob(id: string): Job {
     const j = this.jobs.get(id);
     if (!j) throw new MockHttpError(404, 'NOT_FOUND', `ジョブ ${id} は存在しない`);
     return this.view(j);
   }
 
+  cancelJob(id: string): Job {
+    const j = this.jobs.get(id);
+    if (!j) throw new MockHttpError(404, 'NOT_FOUND', `ジョブ ${id} は存在しない`);
+    if (j.cancelAt == null && Date.now() < j.createdAt + j.durationMs) j.cancelAt = Date.now() + 400;
+    return this.view(j);
+  }
+
   private view(j: MockJob): Job {
-    const elapsed = Date.now() - j.createdAt;
+    const now = Date.now();
+    const cancelled = j.cancelAt != null && now >= j.cancelAt;
+    const elapsed = Math.min(now, j.cancelAt ?? now) - j.createdAt;
     const f = Math.min(1, elapsed / j.durationMs);
-    const done = f >= 1;
+    const done = f >= 1 && !cancelled;
     if (done && !j.applied) this.finalize(j);
     let progress: Job['progress'];
     if (j.kind === 'classify') {
       progress = { done: done ? j.total : Math.floor(f * j.total), total: j.total, phase: 'predict' };
+    } else if (f < 0.05) {
+      progress = { done: Math.floor((f / 0.05) * j.nImages), total: 0, phase: 'scan', detail: { stage: 'listing', computed: 0, cached: 0, failed: 0, bytes_done: 0, bytes_total: 0 } };
+    } else if (f < 0.2) {
+      // 実 API と同じ形：ハッシュが必要な画像だけを total に数え、計算済みは cached に出す
+      const t = Math.max(j.nUncached, 1);
+      const g = (f - 0.05) / 0.15;
+      const n = Math.floor(g * t);
+      progress = { done: n, total: t, phase: 'scan', detail: { stage: 'hashing', todo: t, computed: n, cached: Math.max(0, j.nImages - t), failed: 0, bytes_done: n * 2_400_000, bytes_total: t * 2_400_000, rate: 18e6, rate_unit: 'bytes', eta_s: ((t - n) * 2_400_000) / 18e6 } };
     } else if (f < 0.55) {
       const t = Math.max(j.nUncached, 1);
-      progress = { done: Math.floor((f / 0.55) * t), total: t, phase: 'extract' };
+      const n = Math.floor(((f - 0.2) / 0.35) * t);
+      const cached = Math.max(0, j.nImages - t);
+      progress = { done: cached + n, total: j.nImages, phase: 'extract', detail: { todo: t, computed: n, cached, failed: 0, bytes_done: 0, bytes_total: 0, rate: 4.2, rate_unit: 'items', eta_s: (t - n) / 4.2 } };
     } else if (f < 0.7) {
       progress = { done: 0, total: 1, phase: 'fit' };
     } else {
       progress = { done: done ? 5 : Math.floor(((f - 0.7) / 0.3) * 5), total: 5, phase: 'evaluate' };
     }
-    const failed = false;
     return {
       id: j.id,
       kind: j.kind,
-      state: failed ? 'failed' : done ? 'succeeded' : elapsed < 150 ? 'queued' : 'running',
+      state: cancelled ? 'failed' : done ? 'succeeded' : elapsed < 150 ? 'queued' : 'running',
       progress,
-      error: null,
+      cancel_requested: j.cancelAt != null && !cancelled,
+      error: cancelled ? { code: 'JOB_CANCELLED', message: 'cancelled by user' } : null,
       result: done ? this.resultOf(j) : null,
       created_at: iso(j.createdAt),
       started_at: iso(j.createdAt + 100),
-      finished_at: done ? iso(j.createdAt + j.durationMs) : null,
+      finished_at: done ? iso(j.createdAt + j.durationMs) : cancelled ? iso(j.cancelAt ?? now) : null,
     };
   }
 
@@ -594,6 +626,7 @@ export class MockDb {
       width,
       height,
       size_bytes: sizeBytes,
+      sha256: `mock${id}`.padEnd(64, '0'),
       status: 'unclassified',
       hold_reason: null,
       flags: [],

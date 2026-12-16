@@ -139,6 +139,9 @@ def range_problems(body: SettingsBody) -> list[str]:
             or ".." in norm.split("/")
         ):
             out.append(f"[training.excluded] invalid relative path: {p!r}")
+        elif any(part.startswith(".") for part in norm.strip("/").split("/")):
+            # 走査は隠しフォルダに入らない（LibraryStore.set_exclusions と同じ規則）
+            out.append(f"[training.excluded] hidden folder cannot be excluded: {p!r}")
     return out
 
 
@@ -349,9 +352,24 @@ class ConfigSettings:
             body = self._body.model_copy(deep=True)
             body.training.excluded = list(paths)
             problems = [p for p in range_problems(body) if "excluded" in p]
+            problems += self._excluded_problems(body)
             if problems:
                 raise AppError("INVALID_SETTINGS", "; ".join(problems))
             self._store(body)
+
+    def _excluded_problems(self, body: SettingsBody) -> list[str]:
+        """除外に temp と同じ場所（またはその配下）を指定していれば問題を返す。"""
+        lib = self._resolve(body.paths.library_root).resolve()
+        tmp = self._resolve(body.paths.temp_dir).resolve()
+        out: list[str] = []
+        for p in body.training.excluded:
+            norm = p.strip().replace("\\", "/").strip("/")
+            if not norm:
+                continue
+            target = (lib / norm).resolve()
+            if target == tmp or target.is_relative_to(tmp):
+                out.append(f"[training.excluded] the temp folder cannot be excluded: {p!r}")
+        return out
 
     # ------------------------------------------------------------ SettingsAdmin
     def _path_warnings(self, body: SettingsBody, only: set[str] | None = None) -> list[str]:
@@ -420,6 +438,11 @@ class ConfigSettings:
                 if before != after
             }
             problems = range_problems(body) + self._path_warnings(body, only=changed)
+            if old.training.excluded != body.training.excluded or changed & {
+                "paths.library_root",
+                "paths.temp_dir",
+            }:
+                problems += self._excluded_problems(body)
             if problems:
                 raise AppError("INVALID_SETTINGS", "; ".join(problems))
             self._store(body.model_copy(deep=True))

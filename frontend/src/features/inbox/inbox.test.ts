@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { InboxItem } from '../../api/types';
+import { imageUrl } from '../../api/client';
 import { holdRate } from '../training/holdRate';
 import { buildRows, flatOrder, neighbour, nextCursorAfter } from './grid';
 import { resolveKey } from './keymap';
@@ -11,6 +12,7 @@ const item = (id: string, target?: string): InboxItem => ({
   width: 10,
   height: 10,
   size_bytes: 1,
+  sha256: 'a'.repeat(64),
   status: 'predicted',
   hold_reason: null,
   flags: [],
@@ -80,5 +82,14 @@ describe('保留率の目安', () => {
   it('max_prob < τ1 または max_sim < τ2 の割合', () => {
     expect(holdRate([0.9, 0.2, 0.9, 0.9], [0.9, 0.9, 0.1, 0.9], 0.35, 0.4)).toBe(0.5);
     expect(holdRate([], [], 0.35, 0.4)).toBeNull();
+  });
+});
+
+describe('imageUrl', () => {
+  it('中身が変わると URL が変わる（同じ項目 ID でもキャッシュを使わない）', () => {
+    const before = imageUrl.thumb({ id: 'itm_1', sha256: 'a'.repeat(64) });
+    const after = imageUrl.thumb({ id: 'itm_1', sha256: 'b'.repeat(64) });
+    expect(before).not.toBe(after);
+    expect(before).toBe(`/api/images/itm_1/thumb?v=${'a'.repeat(16)}`);
   });
 });

@@ -112,7 +112,7 @@ ADR-008 の API を、次のように割り振る。
 | API | 担当 |
 |---|---|
 | `GET/PUT /api/settings` | TA |
-| `GET /api/jobs/{id}`、`GET /api/jobs/{id}/events` | TA |
+| `GET /api/jobs`、`GET /api/jobs/{id}`、`POST /api/jobs/{id}/cancel`、`GET /api/jobs/{id}/events` | TA |
 | `GET /api/models`、`GET /api/models/{version}`、`POST /api/models/{version}/activate` | TC |
 | `GET /api/library/tree`、`PUT /api/library/exclusions`、`POST /api/library/folders` | TD |
 | `GET /api/inbox`、`POST /api/inbox/upload`、`POST /api/inbox/rescan` | TD |

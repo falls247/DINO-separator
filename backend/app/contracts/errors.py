@@ -17,6 +17,7 @@ ErrorCode = Literal[
     "UNKNOWN_DEST_NOT_SET",
     "UNDO_NOT_POSSIBLE",
     "JOB_FAILED",
+    "JOB_CANCELLED",
     "INTERNAL",
 ]
 
@@ -33,6 +34,7 @@ HTTP_STATUS: dict[str, int] = {
     "UNKNOWN_DEST_NOT_SET": 409,
     "UNDO_NOT_POSSIBLE": 409,
     "JOB_FAILED": 500,
+    "JOB_CANCELLED": 409,
     "INTERNAL": 500,
 }
 

@@ -53,7 +53,8 @@
   "summary": {
     "n_targets": 3,
     "n_destinations": 3,
-    "n_images": 6
+    "n_images": 6,
+    "n_unhashed": 6
   },
   "unreadable": []
 }

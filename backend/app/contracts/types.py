@@ -6,16 +6,49 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 
 import numpy as np
 
 JobState = Literal["queued", "running", "succeeded", "failed"]
 JobKind = Literal["train", "classify"]
-JobPhase = Literal["extract", "fit", "evaluate", "predict"]
+JobPhase = Literal["scan", "extract", "fit", "evaluate", "predict"]
+ScanStage = Literal["listing", "hashing"]
+RateUnit = Literal["bytes", "items"]
 
-ProgressFn = Callable[[int, int, str], None]
-"""完了件数、総件数、段階（`JobPhase` の値）。"""
+
+@dataclass(frozen=True)
+class ProgressDetail:
+    """進捗の内訳（任意）。段階ごとに意味のある項目だけを埋める。
+
+    件数は画像の枚数（重複画像も1枚ずつ数える）。
+    scan：stage が listing（一覧作成中。total は未確定で 0）→ hashing。done・total・todo はハッシュが必要な
+      画像だけで、done = computed + failed。cached（ハッシュ計算済みの画像）は done に含めない。
+      bytes_* はハッシュが必要な画像の合計バイト数。
+    extract：done = computed + cached + failed。todo は特徴の計算が必要な枚数（キャッシュ済みを
+      数えたあとで確定。それまで None）。
+    rate・rate_unit・eta_s は JobRunner が直近の区間の速度から埋める（呼ぶ側は埋めない）。
+    """
+
+    stage: ScanStage | None = None
+    todo: int | None = None
+    computed: int = 0
+    cached: int = 0
+    failed: int = 0
+    bytes_done: int = 0
+    bytes_total: int = 0
+    rate: float | None = None
+    rate_unit: RateUnit | None = None
+    eta_s: float | None = None
+
+
+class ProgressFn(Protocol):
+    """完了件数、総件数、段階（`JobPhase` の値）、内訳（任意）。高頻度で呼んでよい（重い処理をしない）。"""
+
+    def __call__(
+        self, done: int, total: int, phase: str, detail: ProgressDetail | None = None, /
+    ) -> None: ...
+
 
 JobFn = Callable[[ProgressFn], dict[str, Any] | None]
 """戻り値はジョブの result に入る。"""
@@ -90,6 +123,8 @@ class JobInfo:
     done: int = 0
     total: int = 0
     phase: str | None = None
+    detail: ProgressDetail | None = None  # メモリだけに持つ（DB には書かない。終了後は None）
+    cancel_requested: bool = False  # 中止を受け付けた（次の進捗の報告で止まる）。メモリだけに持つ
     error: dict[str, str] | None = None  # {"code": ..., "message": ...}
     result: dict[str, Any] | None = None
     created_at: datetime | None = None

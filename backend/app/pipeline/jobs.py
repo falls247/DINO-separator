@@ -22,7 +22,7 @@ from app.contracts.interfaces import (
     Settings,
     Trainer,
 )
-from app.contracts.types import ImageRef, JobFn, ModelBundle, ProgressFn
+from app.contracts.types import ImageRef, JobFn, ModelBundle, ProgressDetail, ProgressFn
 
 logger = logging.getLogger("dino.pipeline")
 
@@ -44,6 +44,23 @@ def _failure_list(
         {"path": paths.get(sha, sha), "reason": reason}
         for sha, reason in list(failures.items())[:MAX_FAILURES]
     ]
+
+
+def _release_on_cancel(features: FeatureStore, fn: JobFn) -> JobFn:
+    """中止（JOB_CANCELLED）で止まったら、抽出器のモデルを GPU から外してから送出し直す。
+
+    中止は scan・fit など特徴抽出の外でも起きる（前のジョブで読んだモデルが残っている）ので、ジョブの単位で外す。
+    """
+
+    def job(on_progress: ProgressFn) -> dict[str, Any] | None:
+        try:
+            return fn(on_progress)
+        except AppError as e:
+            if e.code == "JOB_CANCELLED":
+                features.release()
+            raise
+
+    return job
 
 
 def make_train_job(
@@ -74,7 +91,7 @@ def make_train_job(
             "failures": _failure_list(result.failures, paths),
         }
 
-    return job
+    return _release_on_cancel(features, job)
 
 
 def usable_model(models: ModelStore) -> ModelBundle:
@@ -86,6 +103,15 @@ def usable_model(models: ModelStore) -> ModelBundle:
     if not ok:
         raise AppError("MODEL_NOT_READY", reason or "active model is not usable")
     return bundle
+
+
+def _add_detail(a: ProgressDetail, b: ProgressDetail | None) -> ProgressDetail:
+    """分類の内訳の累計。todo は塊ごとにしか分からないので持たない（残り時間は残りの枚数から出す）。"""
+    if b is None:
+        return a
+    return ProgressDetail(
+        computed=a.computed + b.computed, cached=a.cached + b.cached, failed=a.failed + b.failed
+    )
 
 
 def make_classify_job(
@@ -107,15 +133,30 @@ def make_classify_job(
         n_failed = 0
         failed: dict[str, str] = {}
         names: dict[str, str] = {}
+        # 特徴抽出の内訳は塊ごとに 0 から数え直されるので、済んだ塊のぶんを足して報告する
+        acc = ProgressDetail()
         for start in range(0, total, CLASSIFY_CHUNK):
             chunk = pending[start : start + CLASSIFY_CHUNK]
             refs: list[ImageRef] = [ref for _, ref in chunk]
             names.update({ref.sha256: ref.abs_path.name for ref in refs})
 
-            def extract_progress(done: int, _total: int, phase: str, base: int = start) -> None:
-                on_progress(base + done, total, phase)
+            last: list[ProgressDetail | None] = [None]
+
+            def extract_progress(
+                done: int,
+                _total: int,
+                phase: str,
+                detail: ProgressDetail | None = None,
+                *,
+                base: int = start,
+                prev: ProgressDetail = acc,
+                last: list[ProgressDetail | None] = last,
+            ) -> None:
+                last[0] = detail
+                on_progress(base + done, total, phase, _add_detail(prev, detail))
 
             result = features.get_or_compute(refs, extract_progress)
+            acc = _add_detail(acc, last[0])
             for item_id, ref in chunk:
                 feat = result.features.get(ref.sha256)
                 if feat is None:
@@ -134,14 +175,14 @@ def make_classify_job(
                     failed.setdefault(ref.sha256, f"{type(exc).__name__}: {exc}")
                     continue
                 n_done += 1
-            on_progress(start + len(chunk), total, "predict")
+            on_progress(start + len(chunk), total, "predict", acc)
         return {
             "n_classified": n_done,
             "n_failed": n_failed,
             "failures": _failure_list(failed, names),
         }
 
-    return job
+    return _release_on_cancel(features, job)
 
 
 def build_train_summary(

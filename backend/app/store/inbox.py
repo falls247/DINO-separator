@@ -344,6 +344,7 @@ def _to_item(r: sqlite3.Row, p: Prediction | None) -> InboxItem:
             "width": r["width"],
             "height": r["height"],
             "size_bytes": r["size_bytes"],
+            "sha256": r["sha256"],
             "status": r["status"],
             "hold_reason": r["hold_reason"],
             "flags": sorted(f for f in (p.flags if p else ()) if f in KNOWN_FLAGS),

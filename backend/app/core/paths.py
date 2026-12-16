@@ -1,10 +1,15 @@
 """PathGuard の実装（TA 所有）。入力パスを正規化し、許可された root の配下だけを通す。
 
 Linux 上でも Windows 形式（C:\\、C:/、\\\\server、バックスラッシュ区切り）を拒否する。
+
+正解ルートの中に置いたディレクトリへのリンクは、リンク先が正解ルートの外でも正解ルートの一部として扱う
+（Windows 側のシンボリックリンクで別ドライブのフォルダを足す使い方のため）。辿ってよいリンク先は
+link_target_ok で決め、走査（LibraryStore）と同じ規則を使う。temp はリンクを認めない。
 """
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 
@@ -17,6 +22,11 @@ _RESERVED = {"CON", "PRN", "AUX", "NUL"} | {f"COM{i}" for i in range(1, 10)} | {
 }
 _FORBIDDEN_CHARS = set('<>:"/\\|?*')
 MAX_NAME_LEN = 255
+
+
+def overlaps(a: Path, b: Path) -> bool:
+    """a と b が同じか、どちらかがもう一方の配下か。"""
+    return a == b or a.is_relative_to(b) or b.is_relative_to(a)
 
 
 class LocalPathGuard:
@@ -46,8 +56,35 @@ class LocalPathGuard:
             raise AppError("PATH_OUT_OF_ROOT", f"path is outside the root: {rel!r}")
         return target
 
+    def _library_path(self, rel: str) -> Path:
+        """解決して正解ルートの中ならその実体パス。リンクで外に出るなら、途中のリンクがすべて
+        link_target_ok のときだけ、リンクを解決しない（走査と同じ）パスを返す。"""
+        base = self._s.library_root.resolve()
+        target = (base / rel).resolve()
+        if target.is_relative_to(base):
+            return target
+        cur = base
+        for part in rel.split("/"):
+            cur = cur / part
+            if cur.is_symlink() and not self.link_target_ok(cur.resolve()):
+                raise AppError("PATH_OUT_OF_ROOT", f"path is outside the root: {rel!r}")
+        return base / rel
+
+    def link_target_ok(self, target: Path) -> bool:
+        """正解ルートの中のディレクトリへのリンクを辿ってよいか（target は解決したリンク先）。
+
+        辿らない：正解ルートと重なる（中なら二重計上、上位ならループ）、temp・該当なし保存先と重なる。
+        """
+        if overlaps(target, self._s.library_root.resolve()):
+            return False
+        if overlaps(target, self._s.temp_dir.resolve()):
+            return False
+        unknown = self.resolve_unknown_dest()
+        return unknown is None or not overlaps(target, unknown)
+
     def resolve_library(self, rel: str) -> Path:
-        return self._resolve(self._s.library_root, rel)
+        self._check_rel(rel)
+        return self._library_path(rel)
 
     def resolve_temp(self, rel: str) -> Path:
         return self._resolve(self._s.temp_dir, rel)
@@ -58,6 +95,12 @@ class LocalPathGuard:
 
     def to_library_rel(self, abs_path: Path) -> str:
         base = self._s.library_root.resolve()
+        plain = Path(os.path.abspath(abs_path))
+        if plain.is_relative_to(base):  # リンク経由のパスはそのまま相対にする
+            rel = plain.relative_to(base).as_posix()
+            rel = "" if rel == "." else rel
+            self._library_path(rel)
+            return rel
         resolved = Path(abs_path).resolve()
         if not resolved.is_relative_to(base):
             raise AppError("PATH_OUT_OF_ROOT", f"path is outside the library: {abs_path}")

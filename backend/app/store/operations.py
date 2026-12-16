@@ -63,6 +63,19 @@ class FileOperations:
             raise AppError("PATH_OUT_OF_ROOT", "unknown destination overlaps the temp folder")
         return dest
 
+    def _recorded_dir_ok(self, folder: Path, area: str, area_root: Path) -> bool:
+        """記録した移動先フォルダが今も許可された場所か。library は PathGuard を通して同じパスに
+        なること（辿ってよいリンクだけを経由する）、unknown はリンクを含まないこと。"""
+        if not folder.is_relative_to(area_root):
+            return False
+        if area != "library":
+            return folder.resolve() == folder
+        rel = folder.relative_to(area_root).as_posix()
+        try:
+            return self._guard.resolve_library("" if rel == "." else rel) == folder
+        except AppError:
+            return False
+
     def _source_path(self, row: sqlite3.Row) -> Path:
         src = Path(row["path"])
         temp = self.inbox.temp_root().resolve()
@@ -94,7 +107,7 @@ class FileOperations:
             raise AppError("PATH_OUT_OF_ROOT", "destination must be a folder inside the library")
         if any(is_hidden(p) for p in rel.split("/")):
             raise AppError("INVALID_NAME", f"invalid destination: {dest_rel}")
-        dest_dir = self._guard.resolve_library(rel).resolve()
+        dest_dir = self._guard.resolve_library(rel)  # リンク経由ならリンクを解決しないパス（走査と同じ形）
         root = self._library_root()
         if dest_dir == root or not dest_dir.is_relative_to(root):
             raise AppError("PATH_OUT_OF_ROOT", f"destination is outside the library: {dest_rel}")
@@ -113,7 +126,8 @@ class FileOperations:
             src = self._source_path(row)
             sha = self._item_sha(row, src)
             temp = self.inbox.temp_root().resolve()
-            if dest_dir == temp or dest_dir.is_relative_to(temp):
+            real = dest_dir.resolve()
+            if real == temp or real.is_relative_to(temp):
                 raise AppError("PATH_OUT_OF_ROOT", "destination is inside the temp folder")
             if area == "unknown":
                 dest_dir.mkdir(parents=True, exist_ok=True)
@@ -228,7 +242,7 @@ class FileOperations:
             area_root = (
                 self._library_root() if op["dest_area"] == "library" else self._safe_unknown_root()
             )
-            if dest.parent.resolve() != dest.parent or not dest.parent.is_relative_to(area_root):
+            if not self._recorded_dir_ok(dest.parent, op["dest_area"], area_root):
                 raise AppError("UNDO_NOT_POSSIBLE", "destination is outside the allowed folder")
             if regular_stat(dest) is None:
                 raise AppError("UNDO_NOT_POSSIBLE", "destination file no longer exists")
@@ -310,7 +324,11 @@ class FileOperations:
             raise AppError("NOT_FOUND", f"image not found: {item_id}")
         dest = Path(op["dest_abs"])
         root = self._library_root() if op["dest_area"] == "library" else self._safe_unknown_root()
-        if not dest.parent.resolve().is_relative_to(root) or regular_stat(dest) is None:
+        if op["dest_area"] == "library":
+            inside = self._recorded_dir_ok(dest.parent, "library", root)
+        else:
+            inside = dest.parent.resolve().is_relative_to(root)
+        if not inside or regular_stat(dest) is None:
             raise AppError("NOT_FOUND", f"image not found: {item_id}")
         return dest, None
 

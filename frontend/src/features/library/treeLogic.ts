@@ -106,6 +106,20 @@ export function serverExcluded(root: TreeNode): string[] {
   return normalizeExcluded(out);
 }
 
+/**
+ * ツリーのチェックから作った除外に、保存済みの除外のうちツリーにないフォルダ（設定画面で追加した、
+ * まだ存在しないフォルダなど）を足す。除外の API は全置換なので、足さないと保存で消える。
+ */
+export function withMissingExcluded(root: TreeNode, excluded: Iterable<string>, saved: readonly string[]): string[] {
+  const inTree = new Set<string>();
+  const walk = (n: TreeNode) => {
+    inTree.add(n.path);
+    for (const c of n.children ?? []) walk(c);
+  };
+  walk(root);
+  return normalizeExcluded([...excluded, ...saved.filter((p) => !inTree.has(p))]);
+}
+
 export function sameSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
   return a.size === b.size && [...a].every((x) => b.has(x));
 }

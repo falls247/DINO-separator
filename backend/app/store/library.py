@@ -10,6 +10,7 @@ import os
 import threading
 import time
 from collections import Counter
+from collections.abc import Callable, Sequence, Set
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -27,6 +28,7 @@ from app.contracts.types import (
     ImageRef,
     LibrarySummary,
     LibraryWarning,
+    ProgressDetail,
     ProgressFn,
     TrainingSample,
 )
@@ -41,6 +43,8 @@ FLUSH_EVERY = 200
 FLUSH_SECONDS = 5.0
 # フォルダ列挙の並列数（実測：9.6 万ファイルで 1 本 15 秒、8 本 4 秒）
 WALK_WORKERS = 8
+# 走査の進捗を報告する間隔（秒）。最初と最後は必ず報告する
+REPORT_SECONDS = 0.5
 
 _UPSERT_SQL = (
     "INSERT INTO images(path, sha256, size_bytes, mtime_ns, width, height) "
@@ -63,19 +67,28 @@ class ScannedImage:
 
 @dataclass
 class LibraryScan:
-    folders: list[str] = field(default_factory=list)  # 空フォルダを含む全フォルダ（隠し・リンクを除く）
+    folders: list[str] = field(default_factory=list)  # 空フォルダを含む全フォルダ（隠しを除く。辿ったリンクを含む）
     images: list[ScannedImage] = field(default_factory=list)
     unreadable: list[tuple[str, str]] = field(default_factory=list)  # (相対パス, 理由)
     # images テーブルの行（パス -> (sha256, サイズ, 更新時刻)）と、stat した画像の (サイズ, 更新時刻)
     known: dict[str, tuple[str, int, int]] = field(default_factory=dict)
     stats: dict[str, tuple[int, int]] = field(default_factory=dict)
+    # 先に届かないリンク（ドライブ未接続など）の相対パス。配下の images の行は消さない
+    unreached: list[str] = field(default_factory=list)
 
 
 @dataclass
 class _Listing:
     folders: list[tuple[Path, str]] = field(default_factory=list)
+    links: list[tuple[Path, str, Path]] = field(default_factory=list)  # (パス, 相対パス, 解決したリンク先)
+    unreached: list[str] = field(default_factory=list)
     files: list[tuple[Path, str, os.stat_result | None]] = field(default_factory=list)
     unreadable: list[tuple[str, str]] = field(default_factory=list)
+
+
+def overlaps(a: Path, b: Path) -> bool:
+    """a と b が同じか、どちらかがもう一方の配下か。"""
+    return a == b or a.is_relative_to(b) or b.is_relative_to(a)
 
 
 def normalize_rel(path: str) -> str:
@@ -83,10 +96,30 @@ def normalize_rel(path: str) -> str:
     return path.strip().replace("\\", "/").strip("/")
 
 
-def _covered(path: str, roots: set[str]) -> bool:
+def _covered(path: str, roots: Set[str]) -> bool:
     """path が roots のいずれか、またはその配下か。"""
     parts = path.split("/")
     return any("/".join(parts[:i]) in roots for i in range(1, len(parts) + 1))
+
+
+def _stale_rows(
+    scan: LibraryScan, root: Path, failed: set[str], keep: Sequence[Path] = ()
+) -> list[str]:
+    """最後まで走査したあとに images から消す行のパス。
+
+    消すのは、正解ルートの配下にあって今回見つからなかった（または読めなかった）行だけ。
+    正解ルートの外の行は残す（正解ルートを切り替えて戻したときに再計算しないため）。keep の配下も残す。
+    配下かどうかは文字列の前方一致ではなく Path の成分で判定する（/a/b と /a/bc を取り違えない）。
+    """
+    seen = {str(i.abs_path) for i in scan.images}
+    out: list[str] = []
+    for p in scan.known:
+        if p in seen and p not in failed:
+            continue
+        path = Path(p)
+        if path.is_relative_to(root) and not any(path.is_relative_to(k) for k in keep):
+            out.append(p)
+    return out
 
 
 class LibraryStore:
@@ -128,12 +161,26 @@ class LibraryStore:
         振り分け先・ツリーに混ぜないため）。
         """
         if not hash_missing:
-            return self._walk(with_stat=False)
+            return self._walk(with_stat=False)  # 除外フォルダも列挙する（ツリーで除外を外せるように）
         with _SCAN_LOCK:  # 重い走査だけ直列化する（軽い走査をハッシュ計算の後ろで待たせない）
             return self._hash_scan(on_progress)
 
-    def _walk(self, *, with_stat: bool) -> LibraryScan:
-        """フォルダを並列に列挙する（9P などの遅いファイルシステムでは往復の待ちが支配的なため）。"""
+    def _walk(
+        self,
+        *,
+        with_stat: bool,
+        skip: frozenset[str] = frozenset(),
+        on_found: Callable[[int], None] | None = None,
+    ) -> LibraryScan:
+        """フォルダを並列に列挙する（9P などの遅いファイルシステムでは往復の待ちが支配的なため）。
+
+        skip（正解ルートからの相対パス）の配下には入らない。on_found には見つけた画像数の累計を渡す。
+
+        ディレクトリへのリンクは、実フォルダを列挙し終えてから相対パスの順に辿る（どれを辿るかを
+        並列の順序に左右させないため）。辿らないのは PathGuard.link_target_ok でないものと、辿り済みの
+        リンク先と重なるもの（同じ先への2本目・ループ）。ファイルへのリンクは辿らない。
+        画像のパスはリンクを解決しない形（正解ルート/リンク名/...）で返す。
+        """
         root = self._root()
         result = LibraryScan()
         if not root.is_dir():
@@ -158,10 +205,20 @@ class LibraryStore:
                     continue
                 try:
                     if entry.is_symlink():
-                        continue  # リンクは辿らない（範囲外を読まない・二重計上しない）
+                        sub = f"{rel}/{entry.name}" if rel else entry.name
+                        if sub == temp_rel or _covered(sub, skip):
+                            continue
+                        if entry.is_dir():
+                            real = Path(os.path.realpath(entry.path))
+                            out.links.append((Path(entry.path), sub, real))
+                        elif not os.path.exists(entry.path):  # 先に届かない（未接続のドライブなど）
+                            out.unreached.append(sub)
+                            out.unreadable.append((sub, "link target not found"))
+                        continue  # ファイルへのリンクは辿らない
                     if entry.is_dir(follow_symlinks=False):
                         sub = f"{rel}/{entry.name}" if rel else entry.name
-                        if sub != temp_rel:  # temp は走査しない（学習・候補・ツリーから外す）
+                        # temp は走査しない（学習・候補・ツリーから外す）
+                        if sub != temp_rel and not _covered(sub, skip):
                             out.folders.append((Path(entry.path), sub))
                         continue
                     if not rel or not entry.is_file(follow_symlinks=False):
@@ -175,11 +232,26 @@ class LibraryStore:
                 out.files.append((Path(entry.path), rel, st))
             return out
 
+        followed: list[Path] = []  # 辿ったリンクの先
         with ThreadPoolExecutor(max_workers=WALK_WORKERS) as ex:
             pending = [ex.submit(list_folder, root, "")]
-            while pending:
+            links: list[tuple[Path, str, Path]] = []
+            while pending or links:
+                if not pending:  # 実フォルダを列挙し終えたら、見つかったリンクを順に辿る
+                    for path, sub, real in sorted(links, key=lambda x: x[1]):
+                        if not self._guard.link_target_ok(real) or any(
+                            overlaps(real, f) for f in followed
+                        ):
+                            continue
+                        followed.append(real)
+                        result.folders.append(sub)
+                        pending.append(ex.submit(list_folder, path, sub))
+                    links = []
+                    continue
                 listing = pending.pop().result()
                 result.unreadable.extend(listing.unreadable)
+                result.unreached.extend(listing.unreached)
+                links.extend(listing.links)
                 for path, sub in listing.folders:
                     result.folders.append(sub)
                     pending.append(ex.submit(list_folder, path, sub))
@@ -191,6 +263,8 @@ class LibraryStore:
                         if hit is not None and (hit[1], hit[2]) != (st.st_size, st.st_mtime_ns):
                             sha = None  # 内容が変わった可能性がある
                     result.images.append(ScannedImage(path, rel, sha))
+                if on_found is not None:
+                    on_found(len(result.images))
         result.folders.sort()
         result.images.sort(key=lambda i: (i.rel_dir, i.abs_path.name))
         return result
@@ -202,37 +276,75 @@ class LibraryStore:
             upserts.clear()
 
     def _hash_scan(self, on_progress: ProgressFn | None) -> LibraryScan:
-        scan = self._walk(with_stat=True)
+        # 除外フォルダと該当なし保存先は学習に使わないので、中に入らない（stat もハッシュもしない）
+        root = self._root()
+        unknown = self._unknown_rel(root)
+        skip = frozenset(self.excluded_set() | ({unknown} if unknown is not None else set()))
+        report = on_progress or (lambda *_: None)
+        # 1段目：stat して一覧を作る（全体の量はここが終わるまで分からない。total は 0）
+        listing = ProgressDetail(stage="listing")
+        report(0, 0, "scan", listing)
+        last_report = time.monotonic()
+
+        def found(n: int) -> None:
+            nonlocal last_report
+            now = time.monotonic()
+            if now - last_report >= REPORT_SECONDS:
+                report(n, 0, "scan", listing)
+                last_report = now
+
+        scan = self._walk(with_stat=True, skip=skip, on_found=found)
+        # 2段目：ハッシュが必要な画像だけを読む。計算済みの画像は cached に数え、total・バイト数に入れない
         todo = [i for i in scan.images if i.sha256 is None]
         total = len(todo)
-        if on_progress is not None:
-            on_progress(0, total, "scan")
+        n_cached = len(scan.images) - total
+        bytes_total = sum(scan.stats[str(i.abs_path)][0] for i in todo)
+        bytes_done = 0
+
+        def detail() -> ProgressDetail:
+            return ProgressDetail(
+                stage="hashing",
+                todo=total,
+                computed=len(hashed),
+                cached=n_cached,
+                failed=len(failed),
+                bytes_done=bytes_done,
+                bytes_total=bytes_total,
+            )
+
         hashed: dict[str, str] = {}
         failed: set[str] = set()
+        report(0, total, "scan", detail())
         upserts: list[tuple[str, str, int, int, int, int]] = []
         last_flush = last_report = time.monotonic()
         for n, img in enumerate(todo, 1):
             key = str(img.abs_path)
             size, mtime = scan.stats[key]
+            bytes_done += size
             try:
                 header = read_image_header(img.abs_path)
                 sha = sha256_file(img.abs_path)
             except (ValueError, OSError) as e:
                 scan.unreadable.append((f"{img.rel_dir}/{img.abs_path.name}", str(e)))
                 failed.add(key)
-                continue
-            hashed[key] = sha
-            upserts.append((key, sha, size, mtime, header.width, header.height))
+            else:
+                hashed[key] = sha
+                upserts.append((key, sha, size, mtime, header.width, header.height))
             now = time.monotonic()
             if len(upserts) >= FLUSH_EVERY or now - last_flush >= FLUSH_SECONDS:
                 self._flush(upserts)
                 last_flush = now
-            if on_progress is not None and (now - last_report >= 0.5 or n == total):
-                on_progress(n, total, "scan")
+            if now - last_report >= REPORT_SECONDS:
+                try:
+                    report(n, total, "scan", detail())
+                except BaseException:
+                    self._flush(upserts)  # 中止（JOB_CANCELLED は進捗の報告から送出される）でも計算済みを残す
+                    raise
                 last_report = now
         # 消えた画像の行は、走査を最後まで終えたときだけ消す（途中で止まった走査では判断できない）
-        seen = {str(i.abs_path) for i in scan.images}
-        stale = [(p,) for p in scan.known if p not in seen or p in failed]
+        # 入らなかったフォルダの行は残す（除外を外したときに再計算しない）。先に届かないリンクの配下も残す
+        keep = [root / s for s in (*skip, *scan.unreached)]
+        stale = [(p,) for p in _stale_rows(scan, root, failed, keep)]
         with self._db.transaction() as conn:
             conn.executemany(_UPSERT_SQL, upserts)
             conn.executemany("DELETE FROM images WHERE path = ?", stale)
@@ -241,8 +353,7 @@ class LibraryStore:
             for i in scan.images
             if str(i.abs_path) not in failed
         ]
-        if on_progress is not None and total == 0:
-            on_progress(0, 0, "scan")
+        report(total, total, "scan", detail())  # 最後は必ず done == total で終える
         return scan
 
     # -------------------------------------------------------------- 除外
@@ -379,6 +490,7 @@ class LibraryStore:
                 n_targets=summary.n_targets,
                 n_destinations=summary.n_destinations,
                 n_images=summary.n_images,
+                n_unhashed=summary.n_unhashed,
             ),
             unreadable=[UnreadableImage(path=p, reason=r) for p, r in scan.unreadable],
         )

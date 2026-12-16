@@ -139,7 +139,29 @@ class FakePathGuard:
         return target
 
     def resolve_library(self, rel: str) -> Path:
-        return self._resolve(self._s.library_root, rel)
+        """LocalPathGuard と同じく、link_target_ok なリンクを経由するパスはリンクを解決せずに返す。"""
+        base = self._s.library_root.resolve()
+        if ".." in rel.split("/") or rel.startswith("/"):
+            raise AppError("PATH_OUT_OF_ROOT", f"path is outside the root: {rel}")
+        target = (base / rel).resolve()
+        if target.is_relative_to(base):
+            return target
+        cur = base
+        for part in rel.split("/"):
+            cur = cur / part
+            if cur.is_symlink() and not self.link_target_ok(cur.resolve()):
+                raise AppError("PATH_OUT_OF_ROOT", f"path is outside the root: {rel}")
+        return base / rel
+
+    def link_target_ok(self, target: Path) -> bool:
+        """正解ルート・temp・該当なし保存先と重ならないリンク先だけ。"""
+        roots = [self._s.library_root.resolve(), self._s.temp_dir.resolve()]
+        if self._s.unknown_dest is not None:
+            roots.append(self._s.unknown_dest.resolve())
+        for root in roots:
+            if target == root or target.is_relative_to(root) or root.is_relative_to(target):
+                return False
+        return True
 
     def resolve_temp(self, rel: str) -> Path:
         return self._resolve(self._s.temp_dir, rel)

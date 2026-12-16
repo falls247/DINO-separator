@@ -10,6 +10,7 @@ import { useJob } from '../../hooks/useJob';
 import { toast, useUi } from '../../stores';
 import { ConfusionMatrix } from './Confusion';
 import { holdRate } from './holdRate';
+import { WarningSummary } from './WarningSummary';
 
 const PHASE: Record<string, string> = { scan: '画像の確認', extract: '特徴抽出', fit: '学習', evaluate: '評価', predict: '分類' };
 const PHASE_ORDER = ['scan', 'extract', 'fit', 'evaluate'];
@@ -67,13 +68,7 @@ export function TrainingPage() {
                   <Sum label="画像" v={s.n_images} unit="枚" />
                   <Sum label="前回からの増分" v={s.n_new_since_last} unit="枚" />
                 </dl>
-                {(s.warnings ?? []).length > 0 && (
-                  <ul className="mb-3 space-y-0.5 text-xs text-warn">
-                    {(s.warnings ?? []).map((w) => (
-                      <li key={w.path + w.code}>⚠ {w.message}</li>
-                    ))}
-                  </ul>
-                )}
+                <WarningSummary warnings={s.warnings} className="mb-3" />
               </>
             )}
             <div className="flex items-center gap-3">
@@ -235,13 +230,7 @@ function Evaluation({ version }: { version: number }) {
       <h3 className="mb-1 font-bold">混同行列</h3>
       <ConfusionMatrix confusion={m.stage1.confusion} />
 
-      {(m.warnings ?? []).length > 0 && (
-        <ul className="mt-4 space-y-0.5 text-xs text-warn">
-          {(m.warnings ?? []).map((w) => (
-            <li key={w.path + w.code}>⚠ {w.message}</li>
-          ))}
-        </ul>
-      )}
+      <WarningSummary warnings={m.warnings} className="mt-4" />
     </Card>
   );
 }

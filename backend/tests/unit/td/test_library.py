@@ -331,3 +331,39 @@ def test_excluded_folder_is_not_hashed(env: Env, monkeypatch: pytest.MonkeyPatch
     env.settings.set_excluded_paths([])
     env.lib_store().training_samples()
     assert len(calls) == 4  # 除外中の走査で X の行を消していない
+
+
+def test_follows_dir_links_outside_root(env: Env) -> None:
+    """正解ルートの外を指すリンクはツリーと学習に出る。同じ先への2本目・上位・temp・中を指すリンクは辿らない。"""
+    outside = env.tmp / "ext"
+    for i in range(2):
+        make_image(outside / "sub" / f"{i}.png", 20 + i)
+    make_image(env.library / "A" / "a.png", 1)
+    os.symlink(outside, env.library / "L")
+    os.symlink(outside / "sub", env.library / "M")  # 辿り済みの先と重なる
+    os.symlink(env.tmp, env.library / "A" / "up")  # 正解ルートの上位（ループ）
+    os.symlink(env.temp, env.library / "T")
+    os.symlink(env.library / "A", env.library / "inner")  # 中を指す（二重計上）
+
+    tree = env.client.get("/api/library/tree").json()
+    assert [c["path"] for c in tree["root"]["children"]] == ["A", "L"]
+    assert _node(tree, "L/sub")["direct_count"] == 2
+    samples = env.lib_store().training_samples()
+    assert sorted(s.dest_path for s in samples) == ["A", "L/sub", "L/sub"]
+    assert {s.ref.abs_path for s in samples if s.dest_path == "L/sub"} == {
+        env.library.resolve() / "L" / "sub" / f"{i}.png" for i in range(2)
+    }
+
+
+def test_unreachable_link_keeps_hashes(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    """リンク先に届かない間（ドライブ未接続など）も、配下のハッシュの行を消さない。戻れば再計算しない。"""
+    outside = env.tmp / "ext"
+    make_image(outside / "sub" / "0.png", 1)
+    os.symlink(outside, env.library / "L")
+    assert len(env.lib_store().training_samples()) == 1
+    outside.rename(env.tmp / "ext_off")
+    assert env.lib_store().training_samples() == []
+    assert ("L", "link target not found") in env.lib_store().scan().unreadable
+    (env.tmp / "ext_off").rename(outside)
+    monkeypatch.setattr(library_mod, "sha256_file", lambda p: pytest.fail(f"rehashed {p}"))
+    assert len(env.lib_store().training_samples()) == 1

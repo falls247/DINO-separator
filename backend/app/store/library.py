@@ -67,19 +67,28 @@ class ScannedImage:
 
 @dataclass
 class LibraryScan:
-    folders: list[str] = field(default_factory=list)  # 空フォルダを含む全フォルダ（隠し・リンクを除く）
+    folders: list[str] = field(default_factory=list)  # 空フォルダを含む全フォルダ（隠しを除く。辿ったリンクを含む）
     images: list[ScannedImage] = field(default_factory=list)
     unreadable: list[tuple[str, str]] = field(default_factory=list)  # (相対パス, 理由)
     # images テーブルの行（パス -> (sha256, サイズ, 更新時刻)）と、stat した画像の (サイズ, 更新時刻)
     known: dict[str, tuple[str, int, int]] = field(default_factory=dict)
     stats: dict[str, tuple[int, int]] = field(default_factory=dict)
+    # 先に届かないリンク（ドライブ未接続など）の相対パス。配下の images の行は消さない
+    unreached: list[str] = field(default_factory=list)
 
 
 @dataclass
 class _Listing:
     folders: list[tuple[Path, str]] = field(default_factory=list)
+    links: list[tuple[Path, str, Path]] = field(default_factory=list)  # (パス, 相対パス, 解決したリンク先)
+    unreached: list[str] = field(default_factory=list)
     files: list[tuple[Path, str, os.stat_result | None]] = field(default_factory=list)
     unreadable: list[tuple[str, str]] = field(default_factory=list)
+
+
+def overlaps(a: Path, b: Path) -> bool:
+    """a と b が同じか、どちらかがもう一方の配下か。"""
+    return a == b or a.is_relative_to(b) or b.is_relative_to(a)
 
 
 def normalize_rel(path: str) -> str:
@@ -166,6 +175,11 @@ class LibraryStore:
         """フォルダを並列に列挙する（9P などの遅いファイルシステムでは往復の待ちが支配的なため）。
 
         skip（正解ルートからの相対パス）の配下には入らない。on_found には見つけた画像数の累計を渡す。
+
+        ディレクトリへのリンクは、実フォルダを列挙し終えてから相対パスの順に辿る（どれを辿るかを
+        並列の順序に左右させないため）。辿らないのは PathGuard.link_target_ok でないものと、辿り済みの
+        リンク先と重なるもの（同じ先への2本目・ループ）。ファイルへのリンクは辿らない。
+        画像のパスはリンクを解決しない形（正解ルート/リンク名/...）で返す。
         """
         root = self._root()
         result = LibraryScan()
@@ -191,7 +205,16 @@ class LibraryStore:
                     continue
                 try:
                     if entry.is_symlink():
-                        continue  # リンクは辿らない（範囲外を読まない・二重計上しない）
+                        sub = f"{rel}/{entry.name}" if rel else entry.name
+                        if sub == temp_rel or _covered(sub, skip):
+                            continue
+                        if entry.is_dir():
+                            real = Path(os.path.realpath(entry.path))
+                            out.links.append((Path(entry.path), sub, real))
+                        elif not os.path.exists(entry.path):  # 先に届かない（未接続のドライブなど）
+                            out.unreached.append(sub)
+                            out.unreadable.append((sub, "link target not found"))
+                        continue  # ファイルへのリンクは辿らない
                     if entry.is_dir(follow_symlinks=False):
                         sub = f"{rel}/{entry.name}" if rel else entry.name
                         # temp は走査しない（学習・候補・ツリーから外す）
@@ -209,11 +232,26 @@ class LibraryStore:
                 out.files.append((Path(entry.path), rel, st))
             return out
 
+        followed: list[Path] = []  # 辿ったリンクの先
         with ThreadPoolExecutor(max_workers=WALK_WORKERS) as ex:
             pending = [ex.submit(list_folder, root, "")]
-            while pending:
+            links: list[tuple[Path, str, Path]] = []
+            while pending or links:
+                if not pending:  # 実フォルダを列挙し終えたら、見つかったリンクを順に辿る
+                    for path, sub, real in sorted(links, key=lambda x: x[1]):
+                        if not self._guard.link_target_ok(real) or any(
+                            overlaps(real, f) for f in followed
+                        ):
+                            continue
+                        followed.append(real)
+                        result.folders.append(sub)
+                        pending.append(ex.submit(list_folder, path, sub))
+                    links = []
+                    continue
                 listing = pending.pop().result()
                 result.unreadable.extend(listing.unreadable)
+                result.unreached.extend(listing.unreached)
+                links.extend(listing.links)
                 for path, sub in listing.folders:
                     result.folders.append(sub)
                     pending.append(ex.submit(list_folder, path, sub))
@@ -304,8 +342,9 @@ class LibraryStore:
                     raise
                 last_report = now
         # 消えた画像の行は、走査を最後まで終えたときだけ消す（途中で止まった走査では判断できない）
-        # 入らなかったフォルダの行は残す（除外を外したときに再計算しない）
-        stale = [(p,) for p in _stale_rows(scan, root, failed, [root / s for s in skip])]
+        # 入らなかったフォルダの行は残す（除外を外したときに再計算しない）。先に届かないリンクの配下も残す
+        keep = [root / s for s in (*skip, *scan.unreached)]
+        stale = [(p,) for p in _stale_rows(scan, root, failed, keep)]
         with self._db.transaction() as conn:
             conn.executemany(_UPSERT_SQL, upserts)
             conn.executemany("DELETE FROM images WHERE path = ?", stale)

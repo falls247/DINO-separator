@@ -78,9 +78,14 @@ function qs(params: Record<string, string | number | undefined>): string {
   return s ? `?${s}` : '';
 }
 
+// 画像は1時間キャッシュされる（Cache-Control）。temp で同じ名前のまま中身が変わっても項目 ID は変わらないため、
+// 内容のハッシュを URL に付けて別の URL にする（付けないと古い画像が出たままになる）。
+type ImageKey = { id: string; sha256: string };
+const imagePath = (it: ImageKey, kind: 'thumb' | 'full') =>
+  `/api/images/${encodeURIComponent(it.id)}/${kind}?v=${encodeURIComponent(it.sha256.slice(0, 16))}`;
 export const imageUrl = {
-  thumb: (id: string) => `/api/images/${encodeURIComponent(id)}/thumb`,
-  full: (id: string) => `/api/images/${encodeURIComponent(id)}/full`,
+  thumb: (it: ImageKey) => imagePath(it, 'thumb'),
+  full: (it: ImageKey) => imagePath(it, 'full'),
 };
 
 export const api = {

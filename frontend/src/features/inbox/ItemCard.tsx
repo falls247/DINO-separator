@@ -45,7 +45,7 @@ export const ItemCard = memo(function ItemCard({ item, cursor, selected, onClick
       className={`relative flex shrink-0 cursor-pointer flex-col overflow-hidden rounded-md border-2 bg-surface select-none ${selected ? 'border-accent bg-accent-soft' : tone} ${cursor ? 'outline-[3px] outline-offset-1 outline-focus' : ''}`}
     >
       <div className="relative h-[148px] shrink-0 bg-surface2">
-        <img src={imageUrl.thumb(item.id)} alt={item.filename} loading="lazy" decoding="async" draggable={false} className="h-full w-full object-contain" />
+        <img src={imageUrl.thumb(item)} alt={item.filename} loading="lazy" decoding="async" draggable={false} className="h-full w-full object-contain" />
         <div className="absolute top-1 left-1 flex max-w-[150px] flex-wrap gap-1">
           <FlagBadges item={item} />
         </div>

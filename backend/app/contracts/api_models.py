@@ -151,6 +151,8 @@ class InboxItem(BaseModel):
     width: int
     height: int
     size_bytes: int
+    # 画像の内容のハッシュ。フロントは画像の URL に付け、同じ名前で中身が変わったらキャッシュを使わない
+    sha256: str
     status: ItemStatus
     hold_reason: HoldReason | None = None
     flags: list[ItemFlag] = Field(default_factory=list)

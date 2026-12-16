@@ -150,7 +150,7 @@ ADR-008 の一覧に、次を加える。
 // POST /api/library/folders     { "parent": "分類対象A", "name": "サブX" } -> { "path": "分類対象A/サブX", "created": true }
 
 // GET /api/inbox?status=&flag=&target=&min_score=&max_score=&sort=score_desc|score_asc|filename_asc|filename_desc&page=1&page_size=
-{ "items": [ { "id": "itm_...", "filename": "...", "width": 1200, "height": 1800, "size_bytes": 123,
+{ "items": [ { "id": "itm_...", "filename": "...", "width": 1200, "height": 1800, "size_bytes": 123, "sha256": "...",
                "status": "held", "hold_reason": "auto", "flags": ["unknown"],
                "candidates": [ { "path": "...", "target": "...", "score": 0.82 } ],
                "model_version": 7, "stale": false, "added_at": "ISO8601" } ],

@@ -626,6 +626,7 @@ export class MockDb {
       width,
       height,
       size_bytes: sizeBytes,
+      sha256: `mock${id}`.padEnd(64, '0'),
       status: 'unclassified',
       hold_reason: null,
       flags: [],

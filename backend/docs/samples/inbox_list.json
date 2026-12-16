@@ -1,11 +1,12 @@
 {
   "items": [
     {
-      "id": "itm_e88ab173219944d9",
+      "id": "itm_b757d8f2f7fe41a8",
       "filename": "a.png",
       "width": 32,
       "height": 24,
       "size_bytes": 95,
+      "sha256": "9447af9027e6670bbab364c30838a57771ac090309e96726e238b2c9fa46cd1b",
       "status": "unclassified",
       "hold_reason": null,
       "flags": [],
@@ -28,14 +29,15 @@
       ],
       "model_version": 1,
       "stale": true,
-      "added_at": "2026-12-10T09:04:48.393627Z"
+      "added_at": "2026-12-16T16:26:35.637867Z"
     },
     {
-      "id": "itm_8d7f4d04716148e0",
+      "id": "itm_a01abcd9acac42ae",
       "filename": "in0.png",
       "width": 32,
       "height": 24,
       "size_bytes": 95,
+      "sha256": "df9789befee47716323dd4b18b3d8f78f8163685dd1cdcdab7547b2f8e4d28be",
       "status": "unclassified",
       "hold_reason": null,
       "flags": [],
@@ -58,14 +60,15 @@
       ],
       "model_version": 1,
       "stale": true,
-      "added_at": "2026-12-10T09:04:48.402561Z"
+      "added_at": "2026-12-16T16:26:35.647017Z"
     },
     {
-      "id": "itm_2e4f440219d14ed0",
+      "id": "itm_1a080d96373c4504",
       "filename": "in1.png",
       "width": 32,
       "height": 24,
       "size_bytes": 95,
+      "sha256": "4cb8e90251295008a3c96a3ad04ea1e82cb4ee9b677f98c752f0f98009bafa9c",
       "status": "unclassified",
       "hold_reason": null,
       "flags": [],
@@ -88,14 +91,15 @@
       ],
       "model_version": 1,
       "stale": true,
-      "added_at": "2026-12-10T09:04:48.402756Z"
+      "added_at": "2026-12-16T16:26:35.647216Z"
     },
     {
-      "id": "itm_4359a2c0183746ec",
+      "id": "itm_636e1eb9f8e74ce7",
       "filename": "in2.png",
       "width": 32,
       "height": 24,
       "size_bytes": 95,
+      "sha256": "9c910ce9b5a054fde4a0fbe21e64f030563e8755eff275d021173602586b9990",
       "status": "unclassified",
       "hold_reason": null,
       "flags": [],
@@ -118,7 +122,7 @@
       ],
       "model_version": 1,
       "stale": true,
-      "added_at": "2026-12-10T09:04:48.402893Z"
+      "added_at": "2026-12-16T16:26:35.647356Z"
     }
   ],
   "total": 4,

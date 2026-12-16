@@ -540,7 +540,7 @@ export function InboxPage() {
           {cursorItem ? (
             <>
               <div className="mb-2 flex h-44 items-center justify-center rounded-md bg-surface2">
-                <img src={imageUrl.thumb(cursorItem.id)} alt={cursorItem.filename} className="max-h-full max-w-full object-contain" />
+                <img src={imageUrl.thumb(cursorItem)} alt={cursorItem.filename} className="max-h-full max-w-full object-contain" />
               </div>
               <div className="mb-1 truncate font-bold" title={cursorItem.filename}>{cursorItem.filename}</div>
               <div className="mb-2 flex flex-wrap items-center gap-1 text-xs text-muted tnum">

@@ -2591,6 +2591,10 @@
             "type": "integer",
             "title": "Size Bytes"
           },
+          "sha256": {
+            "type": "string",
+            "title": "Sha256"
+          },
           "status": {
             "type": "string",
             "enum": [
@@ -2662,6 +2666,7 @@
           "width",
           "height",
           "size_bytes",
+          "sha256",
           "status",
           "added_at"
         ],

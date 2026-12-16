@@ -551,6 +551,8 @@ export interface components {
             height: number;
             /** Size Bytes */
             size_bytes: number;
+            /** Sha256 */
+            sha256: string;
             /**
              * Status
              * @enum {string}

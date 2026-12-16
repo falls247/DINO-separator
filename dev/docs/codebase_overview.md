@@ -76,6 +76,7 @@
 | `frontend/src/features/` | 画面（library、training、inbox、history、settings）。ツリーの連動は `library/treeLogic.ts`、受信箱の操作は `inbox/useInboxActions.ts`、設定画面の対象外フォルダ欄は `settings/ExclusionsField.tsx` | frontend |
 | `frontend/src/hooks/useJob.ts` | ジョブ進捗の購読（SSE、切断時はポーリング） | frontend |
 | `frontend/src/components/jobProgress.ts`、`ProgressFacts.tsx` | 進捗の内訳（件数・バイト数・速度・残り時間）の表示文と表示。学習画面と受信箱の分類で共用 | frontend |
+| `frontend/src/components/FolderPicker.tsx`、`folderTree.ts` | 保存先のフォルダ選択（受信箱の F）。折りたたみのツリーで、最初は最上位と第1候補の祖先だけを開く。検索中は該当するフォルダを平らに出す。表示順の計算は `folderTree.ts` | frontend |
 | `frontend/src/components/CancelJobButton.tsx` | ジョブの中止ボタン（学習画面・受信箱の分類）と、中止で終わったかの判定 `isCancelled` | frontend |
 | `frontend/src/hooks/useResumeJobs.ts` | 起動時に `GET /api/jobs` で実行中のジョブ ID を取り直す（`Shell` で呼ぶ。再読み込み・別タブで進捗へ戻るため） | frontend |
 | `frontend/src/mocks/` | `state.ts`（モックの状態とロジック。MSW に依存しない）、`handlers.ts`（MSW の薄い層） | frontend |
@@ -149,7 +150,7 @@
 | `tests/unit/td/test_inbox_images.py` | アップロード（連番・形式不一致・上限超過）、一覧の絞り込み、サムネイル |
 | `tests/unit/tc/test_tc.py` | 合成データでの正解率、サブフォルダが独立した候補になる、少数クラスの k 近傍法、unknown・mixed、再現性、版管理 |
 | `tests/integration/test_pipeline_e2e.py` | 除外 → 学習 → アップロード → 分類 → 保存 → 再学習、キャッシュの再利用、stale と再分類、版の切り替え、取り消し後の再分類、設定変更で使用不可、MODEL_NOT_READY、応答の型、学習ジョブの進捗が scan → extract の順で内訳が合う、実行中のジョブの一覧 API、ハッシュ計算中の中止で計算済みのハッシュが残り版を作らず、モデルを外す |
-| `frontend/src/**/*.test.ts(x)` | 設定画面の対象外フォルダ欄の追加・削除、進捗の内訳の表示文、ツリーのチェック連動、選択状態、キー割り当て、グリッド移動、保留率の目安、設定エラーの分解、画像の URL が中身のハッシュで変わる |
+| `frontend/src/**/*.test.ts(x)` | 設定画面の対象外フォルダ欄の追加・削除、進捗の内訳の表示文、ツリーのチェック連動、選択状態、キー割り当て、グリッド移動、保留率の目安、設定エラーの分解、画像の URL が中身のハッシュで変わる、保存先選択のツリーの開閉（▶ で保存しない、→ ← の開閉と親への移動、第1候補の祖先を開く、検索で閉じたフォルダも出る） |
 | `frontend/e2e/flow.spec.ts` | 除外設定 → 学習 → アップロード → 分類 → 保存 → 取り消し（モック） |
 | `frontend/e2e-real/flow.spec.ts` | 実バックエンドで、上の流れに加えて該当なし保存と取り消し、ファイルが実際に移動・復元されること |
 | `frontend/e2e-real/persist.spec.ts` | バックエンドの再起動後も配色・除外・該当なし保存先が config.toml に残り、`/` の静的配信で画面に反映される |

@@ -570,6 +570,7 @@ export function InboxPage() {
       {picker && (
         <FolderPicker
           title={picker.length > 1 ? `${picker.length} 件の保存先を選ぶ` : '保存先のフォルダを選ぶ'}
+          initialPath={byId.get(picker[0] ?? '')?.candidates?.[0]?.path}
           onClose={() => setPicker(null)}
           onPick={(path) => {
             const ids = picker;

@@ -59,6 +59,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/jobs/{job_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel Job
+         * @description 中止を求める。待機中はその場で、実行中は次の区切り（進捗の報告）で failed（JOB_CANCELLED）になる。
+         *     終わったジョブはそのまま返す。
+         */
+        post: operations["cancel_job"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/jobs/{job_id}/events": {
         parameters: {
             query?: never;
@@ -468,7 +489,7 @@ export interface components {
              * Code
              * @enum {string}
              */
-            code: "PATH_OUT_OF_ROOT" | "INVALID_NAME" | "INVALID_IMAGE" | "INVALID_SETTINGS" | "NOT_FOUND" | "FILE_TOO_LARGE" | "VALIDATION_ERROR" | "NOT_ENOUGH_DATA" | "MODEL_NOT_READY" | "UNKNOWN_DEST_NOT_SET" | "UNDO_NOT_POSSIBLE" | "JOB_FAILED" | "INTERNAL";
+            code: "PATH_OUT_OF_ROOT" | "INVALID_NAME" | "INVALID_IMAGE" | "INVALID_SETTINGS" | "NOT_FOUND" | "FILE_TOO_LARGE" | "VALIDATION_ERROR" | "NOT_ENOUGH_DATA" | "MODEL_NOT_READY" | "UNKNOWN_DEST_NOT_SET" | "UNDO_NOT_POSSIBLE" | "JOB_FAILED" | "JOB_CANCELLED" | "INTERNAL";
             /** Message */
             message: string;
         };
@@ -589,7 +610,7 @@ export interface components {
             /** Dest Path */
             dest_path?: string | null;
             /** Code */
-            code?: ("PATH_OUT_OF_ROOT" | "INVALID_NAME" | "INVALID_IMAGE" | "INVALID_SETTINGS" | "NOT_FOUND" | "FILE_TOO_LARGE" | "VALIDATION_ERROR" | "NOT_ENOUGH_DATA" | "MODEL_NOT_READY" | "UNKNOWN_DEST_NOT_SET" | "UNDO_NOT_POSSIBLE" | "JOB_FAILED" | "INTERNAL") | null;
+            code?: ("PATH_OUT_OF_ROOT" | "INVALID_NAME" | "INVALID_IMAGE" | "INVALID_SETTINGS" | "NOT_FOUND" | "FILE_TOO_LARGE" | "VALIDATION_ERROR" | "NOT_ENOUGH_DATA" | "MODEL_NOT_READY" | "UNKNOWN_DEST_NOT_SET" | "UNDO_NOT_POSSIBLE" | "JOB_FAILED" | "JOB_CANCELLED" | "INTERNAL") | null;
             /** Message */
             message?: string | null;
         };
@@ -609,7 +630,7 @@ export interface components {
              * Code
              * @enum {string}
              */
-            code: "PATH_OUT_OF_ROOT" | "INVALID_NAME" | "INVALID_IMAGE" | "INVALID_SETTINGS" | "NOT_FOUND" | "FILE_TOO_LARGE" | "VALIDATION_ERROR" | "NOT_ENOUGH_DATA" | "MODEL_NOT_READY" | "UNKNOWN_DEST_NOT_SET" | "UNDO_NOT_POSSIBLE" | "JOB_FAILED" | "INTERNAL";
+            code: "PATH_OUT_OF_ROOT" | "INVALID_NAME" | "INVALID_IMAGE" | "INVALID_SETTINGS" | "NOT_FOUND" | "FILE_TOO_LARGE" | "VALIDATION_ERROR" | "NOT_ENOUGH_DATA" | "MODEL_NOT_READY" | "UNKNOWN_DEST_NOT_SET" | "UNDO_NOT_POSSIBLE" | "JOB_FAILED" | "JOB_CANCELLED" | "INTERNAL";
             /** Message */
             message: string;
         };
@@ -679,6 +700,11 @@ export interface components {
              */
             state: "queued" | "running" | "succeeded" | "failed";
             progress: components["schemas"]["JobProgress"];
+            /**
+             * Cancel Requested
+             * @default false
+             */
+            cancel_requested: boolean;
             error?: components["schemas"]["JobError"] | null;
             /** Result */
             result?: {
@@ -1029,7 +1055,7 @@ export interface components {
             /** Stored Filename */
             stored_filename?: string | null;
             /** Code */
-            code?: ("PATH_OUT_OF_ROOT" | "INVALID_NAME" | "INVALID_IMAGE" | "INVALID_SETTINGS" | "NOT_FOUND" | "FILE_TOO_LARGE" | "VALIDATION_ERROR" | "NOT_ENOUGH_DATA" | "MODEL_NOT_READY" | "UNKNOWN_DEST_NOT_SET" | "UNDO_NOT_POSSIBLE" | "JOB_FAILED" | "INTERNAL") | null;
+            code?: ("PATH_OUT_OF_ROOT" | "INVALID_NAME" | "INVALID_IMAGE" | "INVALID_SETTINGS" | "NOT_FOUND" | "FILE_TOO_LARGE" | "VALIDATION_ERROR" | "NOT_ENOUGH_DATA" | "MODEL_NOT_READY" | "UNKNOWN_DEST_NOT_SET" | "UNDO_NOT_POSSIBLE" | "JOB_FAILED" | "JOB_CANCELLED" | "INTERNAL") | null;
             /** Message */
             message?: string | null;
         };
@@ -1279,6 +1305,82 @@ export interface operations {
         };
     };
     read_job: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobResponse"];
+                };
+            };
+            /** @description 入力が不正、またはパスが範囲外 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 対象が存在しない */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 状態が合わない（MODEL_NOT_READY、UNKNOWN_DEST_NOT_SET、UNDO_NOT_POSSIBLE） */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description ファイルが大きすぎる */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 入力検証エラー（VALIDATION_ERROR）、学習データ不足（NOT_ENOUGH_DATA） */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 想定外のエラー */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    cancel_job: {
         parameters: {
             query?: never;
             header?: never;

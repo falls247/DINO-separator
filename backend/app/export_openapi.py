@@ -83,6 +83,7 @@ def collect_samples(client: TestClient) -> list[SampleResult]:
     rec("jobs_get", client.get(f"/api/jobs/{job['job_id']}"))
     rec("jobs_events", client.get(f"/api/jobs/{job['job_id']}/events"))
     rec("jobs_active", client.get("/api/jobs", params={"kind": "train"}))
+    rec("jobs_cancel", client.post(f"/api/jobs/{job['job_id']}/cancel"))  # 終わったジョブはそのまま返る
     rec("models_list", client.get("/api/models"))
     rec("models_get", client.get("/api/models/1"))
     rec("classify_start", client.post("/api/classify", json={"item_ids": None}))

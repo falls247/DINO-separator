@@ -119,3 +119,32 @@ def test_rate_meter_uses_recent_work_and_skips_cached() -> None:
     assert unit == "items" and rate == pytest.approx(10.0)  # 読み込みの 30 秒を含めない
     assert eta == pytest.approx(7.0)  # 残りは 100 - 30 枚（キャッシュ済み 900 枚は除く）
     assert m.measure(34.0, 0, 5, None)[1:] == (None, None)  # 段階が変わり基準が変わった
+
+
+def test_cancel_running_and_queued(db: Database) -> None:
+    """実行中は次の進捗の報告で止まり、待機中は実行されない。終わったら同じ kind を新しく投入できる。"""
+    runner = SqliteJobRunner(db, flush_interval=0)
+    started, go = threading.Event(), threading.Event()
+    reached: list[str] = []
+
+    def long_job(progress):  # type: ignore[no-untyped-def]
+        progress(0, 2, "extract")
+        started.set()
+        go.wait(5)
+        progress(1, 2, "extract")  # ここで止まる
+        reached.append("after")
+        return {}
+
+    running = runner.submit("train", long_job)
+    queued = runner.submit("classify", lambda p: reached.append("queued") or {})
+    assert started.wait(5)
+    assert runner.cancel(queued).state == "failed"  # type: ignore[union-attr]
+    assert runner.cancel(running).cancel_requested is True  # type: ignore[union-attr]
+    go.set()
+    job = wait(runner, running)
+    assert job.state == "failed" and job.error == {"code": "JOB_CANCELLED", "message": "cancelled by user"}
+    assert reached == []
+    assert wait(runner, queued).error["code"] == "JOB_CANCELLED"  # type: ignore[index]
+    assert runner.cancel(running).state == "failed"  # type: ignore[union-attr]  終わったジョブはそのまま
+    assert runner.cancel("job_missing") is None
+    assert runner.submit("train", lambda p: {}) != running

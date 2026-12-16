@@ -124,6 +124,7 @@ class JobInfo:
     total: int = 0
     phase: str | None = None
     detail: ProgressDetail | None = None  # メモリだけに持つ（DB には書かない。終了後は None）
+    cancel_requested: bool = False  # 中止を受け付けた（次の進捗の報告で止まる）。メモリだけに持つ
     error: dict[str, str] | None = None  # {"code": ..., "message": ...}
     result: dict[str, Any] | None = None
     created_at: datetime | None = None

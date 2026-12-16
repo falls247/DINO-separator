@@ -32,6 +32,8 @@ def test_local_model_extractor(tmp_path: Path) -> None:
     x = np.random.default_rng(0).normal(size=(2, 3, 48, 80)).astype(np.float32)
     a, b = ex.embed(x), ex.embed(x)
     assert a.shape == (2, ex.dim) and np.allclose(a, b)
+    ex.close()  # 中止でモデルを外しても、次の embed で読み直す
+    assert ex._model is None and np.allclose(ex.embed(x), a)
     assert np.allclose(np.linalg.norm(a, axis=1), 1, atol=1e-5)
 
 

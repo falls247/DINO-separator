@@ -48,6 +48,7 @@ class FakeFeatureStore:
         self._signature = signature or FeatureSignature("fake-model", 1)
         self._cache: dict[str, ImageFeatures] = {}
         self.compute_calls = 0  # 実際に「計算」した枚数（キャッシュ検証用）
+        self.release_calls = 0  # release（中止でモデルを外す）の回数
 
     def _center(self, target: str) -> np.ndarray:
         return _unit(np.random.default_rng(_seed("center:" + target)).normal(size=self.dim))
@@ -92,6 +93,9 @@ class FakeFeatureStore:
                 )
                 on_progress(i, len(refs), "extract", detail)
         return FeatureResult(features=features, failures=failures)
+
+    def release(self) -> None:
+        self.release_calls += 1
 
     def has(self, sha256: str) -> bool:
         return sha256 in self._cache

@@ -92,6 +92,13 @@ class CachedFeatureStore:
         with self._lock:
             return self._run(refs, on_progress)
 
+    def release(self) -> None:
+        # 抽出器は残し、モデルだけを外す（DinoExtractor は次の embed で読み直す）
+        with self._lock:
+            ex = self._injected if self._injected is not None else (self._lazy[1] if self._lazy else None)
+            if ex is not None:
+                ex.close()
+
     # --- 内部：キャッシュ ---
     def _key(self) -> tuple[str, int, str]:
         return model_identity(self._settings), PREPROCESS_VERSION, _params(self._settings)

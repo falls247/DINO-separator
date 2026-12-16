@@ -3,6 +3,8 @@
 - 実行中ジョブの状態・進捗はメモリが正。DB へは状態遷移時と、進捗は flush_interval 秒に1回
 - 生成時に queued・running の行を failed（JOB_FAILED、再起動による中断）にする
 - 同じ kind が queued・running なら既存 ID を返す
+- 中止（cancel）は協調的に行う。running のジョブは次に進捗を報告したときに AppError(JOB_CANCELLED) で
+  止める。ジョブ関数は進捗を区切りごとに報告するだけでよく、それまでに書いた結果（ハッシュ・特徴）は残る
 - 進捗の速度と残り時間（ProgressDetail.rate・eta_s）は、直近 RATE_WINDOW_SEC 秒の区間から出す
 """
 
@@ -27,6 +29,7 @@ from app.store.db import Database
 logger = logging.getLogger("dino.jobs")
 
 INTERRUPTED_MESSAGE = "interrupted by server restart"
+CANCELLED_MESSAGE = "cancelled by user"
 # 速度は直近の区間で出す（立ち上がりのモデル読み込みや、OOM でバッチを半分にしたあとの変化を早く反映する）
 RATE_WINDOW_SEC = 30.0
 RATE_MIN_SPAN_SEC = 2.0
@@ -129,6 +132,22 @@ class SqliteJobRunner:
             jobs = [dataclasses.replace(j) for j in self._active.values()]
         return sorted(jobs, key=lambda j: j.created_at or _now())
 
+    def cancel(self, job_id: str) -> JobInfo | None:
+        with self._lock:
+            job = self._active.get(job_id)
+            if job is None:
+                pass  # 終わったジョブ・ないジョブは下で DB から返す
+            elif job.state == "queued":
+                job.state, job.finished_at = "failed", _now()
+                job.error = {"code": "JOB_CANCELLED", "message": CANCELLED_MESSAGE}
+                self._save(job)
+                del self._active[job_id]  # ワーカーは取り出したときに飛ばす
+                return dataclasses.replace(job)
+            else:
+                job.cancel_requested = True
+                return dataclasses.replace(job)
+        return self._load(job_id)
+
     def close(self) -> None:
         """ワーカーを止める（実行中のジョブの完了を待つ）。"""
         worker = self._worker
@@ -150,7 +169,9 @@ class SqliteJobRunner:
 
     def _run(self, job_id: str, fn: JobFn) -> None:
         with self._lock:
-            job = self._active[job_id]
+            job = self._active.get(job_id)
+            if job is None:
+                return  # 待機中に中止された
             job.state, job.started_at = "running", _now()
             self._save(job)
 
@@ -171,6 +192,9 @@ class SqliteJobRunner:
                 )
                 if now - self._last_flush.get(job_id, 0.0) >= self._flush_interval:
                     self._save(job)
+                cancelled = job.cancel_requested
+            if cancelled:
+                raise AppError("JOB_CANCELLED", CANCELLED_MESSAGE)
 
         result: dict[str, Any] | None = None
         error: dict[str, str] | None = None

@@ -14,7 +14,7 @@
 - ファイル：`app/main.py`、`app/core/`、`app/api/settings.py`、`app/api/jobs.py`
 - DB テーブル：`jobs`
 - 設定ファイル：`config.toml`（読み書きは、このトラックだけが行う）
-- 外部 API：`GET/PUT /api/settings`、`GET /api/jobs`、`GET /api/jobs/{id}`、`GET /api/jobs/{id}/events`
+- 外部 API：`GET/PUT /api/settings`、`GET /api/jobs`、`GET /api/jobs/{id}`、`POST /api/jobs/{id}/cancel`、`GET /api/jobs/{id}/events`
 
 ## 3. 提供するインターフェース
 
@@ -65,6 +65,7 @@
 
 - `GET /api/jobs`：queued・running のジョブの一覧（`kind` で絞り込み）。画面の再読み込み後に進捗へ戻るため
 - `GET /api/jobs/{id}`：現在の状態
+- `POST /api/jobs/{id}/cancel`：中止。待機中はその場で、実行中は次の進捗の報告で failed（JOB_CANCELLED）にする
 - `GET /api/jobs/{id}/events`：SSE（Server-Sent Events）で進捗を配信する。完了・失敗時に最終イベントを送って閉じる
 - 配信頻度を抑える（最短 200 ミリ秒間隔）
 - 接続時に、まず現在の状態を1件送る（途中から接続しても状態が分かる）

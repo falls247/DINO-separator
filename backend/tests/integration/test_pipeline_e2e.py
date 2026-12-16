@@ -260,3 +260,35 @@ def test_active_jobs_api_returns_running_job(env: Env) -> None:
         release.set()
     env.job(job_id)
     assert env.get("/api/jobs", list[m.JobResponse]) == []
+
+
+def test_cancel_train_keeps_hashes_and_model(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    """ハッシュ計算の途中で中止しても計算済みのハッシュは残り、新しい版は作られず、モデルを外す。"""
+    import app.store.library as library_mod
+    from app.contracts.errors import AppError
+    from app.contracts.types import ProgressDetail
+    from app.pipeline.jobs import make_train_job
+
+    monkeypatch.setattr(library_mod, "REPORT_SECONDS", 0.0)
+    monkeypatch.setattr(library_mod, "FLUSH_EVERY", 10**6)  # 中止で書かれることを確かめる
+    c = env.container
+
+    def cancel_at_3(_d: int, _t: int, _p: str, detail: ProgressDetail | None = None) -> None:
+        if detail is not None and detail.stage == "hashing" and detail.computed >= 3:
+            raise AppError("JOB_CANCELLED", "cancelled by user")
+
+    job = make_train_job(
+        c.settings, c.library_index, c.feature_store, c.trainer, c.model_store, c.prediction_writer
+    )
+    closed: list[int] = []
+    monkeypatch.setattr(ColorExtractor, "close", lambda self: closed.append(1))
+    with pytest.raises(AppError):
+        job(cancel_at_3)
+    assert closed == [1]  # 中止でモデルを GPU から外す（特徴抽出の前の scan で中止しても）
+    with c.db.connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM images").fetchone()[0] == 3
+    assert c.model_store.list() == []
+
+    res = env.client.post("/api/jobs/job_missing/cancel")
+    assert res.status_code == 404 and res.json()["code"] == "NOT_FOUND"
+    assert env.train()["model_version"] == 1  # 中止のあとも普通に学習できる

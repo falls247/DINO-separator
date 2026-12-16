@@ -42,6 +42,7 @@ def job_to_response(job: JobInfo) -> JobResponse:
                     else None
                 ),
             ),
+            "cancel_requested": job.cancel_requested,
             "error": JobError.model_validate(job.error) if job.error else None,
             "result": job.result,
             "created_at": job.created_at,
@@ -73,6 +74,16 @@ def list_active_jobs(
 @router.get("/jobs/{job_id}", response_model=JobResponse)
 def read_job(job_id: str, runner: JobRunner = Depends(get_job_runner)) -> JobResponse:
     return job_to_response(_get_job(runner, job_id))
+
+
+@router.post("/jobs/{job_id}/cancel", response_model=JobResponse)
+def cancel_job(job_id: str, runner: JobRunner = Depends(get_job_runner)) -> JobResponse:
+    """中止を求める。待機中はその場で、実行中は次の区切り（進捗の報告）で failed（JOB_CANCELLED）になる。
+    終わったジョブはそのまま返す。"""
+    job = runner.cancel(job_id)
+    if job is None:
+        raise AppError("NOT_FOUND", f"job not found: {job_id}")
+    return job_to_response(job)
 
 
 @router.get(

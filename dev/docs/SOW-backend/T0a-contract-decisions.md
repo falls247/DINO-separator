@@ -76,6 +76,7 @@ class ProgressFn(Protocol):              # 引数は位置専用。3引数で呼
 JobFn = Callable[[ProgressFn], dict[str, Any] | None]   # 戻り値はジョブの result に入る
 ```
 - `FeatureStore.get_or_compute` の進捗は refs の枚数で数え、先にキャッシュ済みを数えて `todo` を確定してから計算する（同じ sha256 の重複は元の画像と一緒に数える）。分類ジョブは塊ごとの内訳を足して報告する（`todo` は持たない）
+- 中止は協調的に行う。ジョブ関数に中止の確認は要らず、区切りごとに `ProgressFn` を呼べばよい（`SqliteJobRunner` がその中で送出する）。それまでに書いた結果（ハッシュ・特徴・分類結果）は残り、学習は版を作らない。学習・分類のジョブは中止で止まったら `FeatureStore.release()` でモデルを GPU から外す（`pipeline.jobs._release_on_cancel`）。最後の進捗のあとで中止しても、ジョブは succeeded で終わる。`JobInfo.cancel_requested` はメモリだけに持つ
 - `JobInfo.detail`（`ProgressDetail | None`）はメモリだけに持つ。DB には書かず、終了後の取得では null
 
 ## 4. インターフェースの確定版（`app/contracts/interfaces.py`、すべて `typing.Protocol`）
@@ -85,8 +86,8 @@ JobFn = Callable[[ProgressFn], dict[str, Any] | None]   # 戻り値はジョブ�
 | `Settings`（TA） | 読み取り専用プロパティ：`library_root: Path`、`temp_dir: Path`、`unknown_dest: Path \| None`、`data_dir: Path`、`model_id: str`、`long_side: int`、`tile_overlap: float`、`min_short_side: int`、`batch_size: int`、`top_k: int`、`tau1: float \| None`、`tau2: float \| None`、`min_class_size: int`、`second_stage: bool`、`train_with_tiles: bool`、`global_weight: float`、`mixed_confidence: float`、`upload_max_bytes: int`、`page_size: int`、`theme: str`。メソッド：`excluded_paths() -> list[str]`、`set_excluded_paths(paths: list[str]) -> None` | 値は呼ぶたびに最新（手での編集の読み直しを反映）。パスは絶対パスに解決済み |
 | `SettingsAdmin`（TA） | `snapshot() -> SettingsResponse`、`update(body: SettingsBody) -> SettingsResponse` | 設定 API 専用。`Settings` と同じ実体でよい。不正なら `AppError(INVALID_SETTINGS)` |
 | `PathGuard`（TA） | `resolve_library(rel: str) -> Path`、`resolve_temp(rel: str) -> Path`、`resolve_unknown_dest() -> Path \| None`、`to_library_rel(abs_path: Path) -> str`、`validate_folder_name(name: str) -> str` | 範囲外は `AppError(PATH_OUT_OF_ROOT)`、名前不正は `AppError(INVALID_NAME)`。`resolve_library("")` は正解ルート自身 |
-| `JobRunner`（TA） | `submit(kind: str, fn: JobFn) -> str`、`get(job_id: str) -> JobInfo \| None`、`active() -> list[JobInfo]`（queued・running を作成順に） | 同じ kind が queued・running なら既存 ID を返す。`train`・`classify` はどちらも GPU ジョブとして直列に実行する。`fn` が `AppError` を投げたらそのコード、それ以外は `JOB_FAILED` |
-| `FeatureStore`（TB） | `get_or_compute(refs: Sequence[ImageRef], on_progress: ProgressFn \| None = None) -> FeatureResult`、`has(sha256: str) -> bool`、`signature() -> FeatureSignature` | 画像ごとの失敗は例外にせず `failures` に入れる。重みが取得できない場合（`ModelLoadError`）だけは送出する（全画像が失敗扱いになり原因が見えなくなるのを避けるため） |
+| `JobRunner`（TA） | `submit(kind: str, fn: JobFn) -> str`、`get(job_id: str) -> JobInfo \| None`、`active() -> list[JobInfo]`（queued・running を作成順に）、`cancel(job_id: str) -> JobInfo \| None`（下記） | 同じ kind が queued・running なら既存 ID を返す。`train`・`classify` はどちらも GPU ジョブとして直列に実行する。`fn` が `AppError` を投げたらそのコード、それ以外は `JOB_FAILED` |
+| `FeatureStore`（TB） | `get_or_compute(refs: Sequence[ImageRef], on_progress: ProgressFn \| None = None) -> FeatureResult`、`has(sha256: str) -> bool`、`signature() -> FeatureSignature`、`release() -> None`（モデルを GPU から外す。次の計算で読み直す。ジョブの中止で呼ぶ） | 画像ごとの失敗は例外にせず `failures` に入れる。重みが取得できない場合（`ModelLoadError`）だけは送出する（全画像が失敗扱いになり原因が見えなくなるのを避けるため） |
 | `Trainer`（TC） | `fit(samples: Sequence[TrainingSample], features: Mapping[str, ImageFeatures], signature: FeatureSignature, on_progress: ProgressFn \| None = None) -> ModelBundle` | 返す bundle は `version=0`、成果物は data_dir 配下の一時フォルダ。データ不足は `AppError(NOT_ENOUGH_DATA)` |
 | `ModelStore`（TC） | `save(bundle) -> ModelBundle`（版番号を振って返す。使用中にはしない）、`activate(version: int) -> bool`（使用中が変わったら True）、`current() -> ModelBundle \| None`、`list() -> list[ModelBundle]`、`get(version: int) -> ModelBundle \| None`、`is_usable(bundle) -> tuple[bool, str \| None]` | 使用不可の版を `activate` すると `AppError(MODEL_NOT_READY)` |
 | `Predictor`（TC） | `predict(features: ImageFeatures, bundle: ModelBundle, top_k: int) -> Prediction` | τ1・τ2 は `Settings` の値、None なら `bundle.thresholds` |
@@ -178,11 +179,13 @@ ADR-008 の一覧に、次を加える。
 // POST /api/classify  { "item_ids": null } -> { "job_id": "job_..." }
 
 // GET /api/jobs?kind=train -> [ ジョブ JSON（下と同じ形）, ... ]。queued・running だけ。画面の再読み込み後に進捗へ戻るため
+// POST /api/jobs/{id}/cancel -> ジョブ JSON。queued はその場で failed（error.code = JOB_CANCELLED）。running は
+//   cancel_requested = true を返し、次に進捗を報告したときに AppError(JOB_CANCELLED) で failed になる。終わったジョブはそのまま
 // GET /api/jobs/{id}
 { "id": "job_...", "kind": "train", "state": "running",
   "progress": { "done": 120, "total": 1500, "phase": "scan | extract | fit | evaluate | predict",
                 "detail": null },   // 実行中で内訳があれば ProgressDetail と同じ項目のオブジェクト
-  "error": null, "result": null, "created_at": "...", "started_at": "...", "finished_at": null }
+  "cancel_requested": false, "error": null, "result": null, "created_at": "...", "started_at": "...", "finished_at": null }
 // GET /api/jobs/{id}/events：SSE。イベント名は "job"、data はジョブ JSON（上と同じ形）。接続時に1件、
 //   以降は変化時に最短 200ms 間隔で送り、succeeded・failed の送信後に閉じる
 
@@ -208,7 +211,7 @@ ADR-008 の一覧に、次を加える。
 ```
 
 **エラー**（`app/contracts/errors.py`。全ルートの OpenAPI に 400/404/409/413/422/500 の `ErrorResponse` を宣言済み。422 も `{code, message}`）
-- `AppError(code, message)`。HTTP の対応：`PATH_OUT_OF_ROOT` 400、`INVALID_NAME` 400、`INVALID_IMAGE` 400、`INVALID_SETTINGS` 400、`NOT_FOUND` 404、`FILE_TOO_LARGE` 413、`VALIDATION_ERROR` 422、`NOT_ENOUGH_DATA` 422、`MODEL_NOT_READY` 409、`UNKNOWN_DEST_NOT_SET` 409、`UNDO_NOT_POSSIBLE` 409、`JOB_FAILED` 500、`INTERNAL` 500
+- `AppError(code, message)`。HTTP の対応：`PATH_OUT_OF_ROOT` 400、`INVALID_NAME` 400、`INVALID_IMAGE` 400、`INVALID_SETTINGS` 400、`NOT_FOUND` 404、`FILE_TOO_LARGE` 413、`VALIDATION_ERROR` 422、`NOT_ENOUGH_DATA` 422、`MODEL_NOT_READY` 409、`UNKNOWN_DEST_NOT_SET` 409、`UNDO_NOT_POSSIBLE` 409、`JOB_FAILED` 500、`JOB_CANCELLED` 409（中止したジョブの error.code）、`INTERNAL` 500
 - `INVALID_SETTINGS`、`VALIDATION_ERROR`、`INTERNAL` は本書で追加した
 
 ## 7. 依存性注入と配線

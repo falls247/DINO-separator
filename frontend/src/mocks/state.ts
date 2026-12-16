@@ -123,6 +123,8 @@ interface MockJob {
   applied: boolean;
   nImages: number;
   nUncached: number;
+  /** 中止で止まる時刻（実 API と同じく、受け付けてから次の区切りで止まる） */
+  cancelAt?: number;
 }
 
 const iso = (t: number) => new Date(t).toISOString();
@@ -458,7 +460,7 @@ export class MockDb {
   /* ---------- ジョブ ---------- */
 
   startTrain(): string {
-    const running = [...this.jobs.values()].find((j) => j.kind === 'train' && !j.applied && Date.now() < j.createdAt + j.durationMs);
+    const running = [...this.jobs.values()].find((j) => j.kind === 'train' && !j.applied && j.cancelAt == null && Date.now() < j.createdAt + j.durationMs);
     if (running) return running.id;
     const s = this.librarySummary();
     if (s.n_targets < 2) throw new MockHttpError(422, 'NOT_ENOUGH_DATA', '学習対象の分類対象が2つ未満');
@@ -466,7 +468,7 @@ export class MockDb {
   }
 
   startClassify(itemIds: string[] | null): string {
-    const running = [...this.jobs.values()].find((j) => j.kind === 'classify' && !j.applied && Date.now() < j.createdAt + j.durationMs);
+    const running = [...this.jobs.values()].find((j) => j.kind === 'classify' && !j.applied && j.cancelAt == null && Date.now() < j.createdAt + j.durationMs);
     if (running) return running.id;
     if (!this.models.some((m) => m.active)) throw new MockHttpError(409, 'MODEL_NOT_READY', '分類器が未学習。先に学習を実行');
     const ids = itemIds ?? [...this.items.values()].filter((i) => i.status === 'unclassified').map((i) => i.id);
@@ -492,10 +494,19 @@ export class MockDb {
     return this.view(j);
   }
 
+  cancelJob(id: string): Job {
+    const j = this.jobs.get(id);
+    if (!j) throw new MockHttpError(404, 'NOT_FOUND', `ジョブ ${id} は存在しない`);
+    if (j.cancelAt == null && Date.now() < j.createdAt + j.durationMs) j.cancelAt = Date.now() + 400;
+    return this.view(j);
+  }
+
   private view(j: MockJob): Job {
-    const elapsed = Date.now() - j.createdAt;
+    const now = Date.now();
+    const cancelled = j.cancelAt != null && now >= j.cancelAt;
+    const elapsed = Math.min(now, j.cancelAt ?? now) - j.createdAt;
     const f = Math.min(1, elapsed / j.durationMs);
-    const done = f >= 1;
+    const done = f >= 1 && !cancelled;
     if (done && !j.applied) this.finalize(j);
     let progress: Job['progress'];
     if (j.kind === 'classify') {
@@ -518,17 +529,17 @@ export class MockDb {
     } else {
       progress = { done: done ? 5 : Math.floor(((f - 0.7) / 0.3) * 5), total: 5, phase: 'evaluate' };
     }
-    const failed = false;
     return {
       id: j.id,
       kind: j.kind,
-      state: failed ? 'failed' : done ? 'succeeded' : elapsed < 150 ? 'queued' : 'running',
+      state: cancelled ? 'failed' : done ? 'succeeded' : elapsed < 150 ? 'queued' : 'running',
       progress,
-      error: null,
+      cancel_requested: j.cancelAt != null && !cancelled,
+      error: cancelled ? { code: 'JOB_CANCELLED', message: 'cancelled by user' } : null,
       result: done ? this.resultOf(j) : null,
       created_at: iso(j.createdAt),
       started_at: iso(j.createdAt + 100),
-      finished_at: done ? iso(j.createdAt + j.durationMs) : null,
+      finished_at: done ? iso(j.createdAt + j.durationMs) : cancelled ? iso(j.cancelAt ?? now) : null,
     };
   }
 

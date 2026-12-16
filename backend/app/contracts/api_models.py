@@ -274,6 +274,7 @@ class JobResponse(BaseModel):
     kind: JobKindName
     state: JobStateName
     progress: JobProgress
+    cancel_requested: bool = False  # 中止を受け付け、止まるのを待っている
     error: JobError | None = None
     result: dict[str, Any] | None = None
     created_at: datetime | None = None

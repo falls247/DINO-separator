@@ -46,6 +46,23 @@ def _failure_list(
     ]
 
 
+def _release_on_cancel(features: FeatureStore, fn: JobFn) -> JobFn:
+    """中止（JOB_CANCELLED）で止まったら、抽出器のモデルを GPU から外してから送出し直す。
+
+    中止は scan・fit など特徴抽出の外でも起きる（前のジョブで読んだモデルが残っている）ので、ジョブの単位で外す。
+    """
+
+    def job(on_progress: ProgressFn) -> dict[str, Any] | None:
+        try:
+            return fn(on_progress)
+        except AppError as e:
+            if e.code == "JOB_CANCELLED":
+                features.release()
+            raise
+
+    return job
+
+
 def make_train_job(
     settings: Settings,
     library: LibraryIndex,
@@ -74,7 +91,7 @@ def make_train_job(
             "failures": _failure_list(result.failures, paths),
         }
 
-    return job
+    return _release_on_cancel(features, job)
 
 
 def usable_model(models: ModelStore) -> ModelBundle:
@@ -165,7 +182,7 @@ def make_classify_job(
             "failures": _failure_list(failed, names),
         }
 
-    return job
+    return _release_on_cancel(features, job)
 
 
 def build_train_summary(

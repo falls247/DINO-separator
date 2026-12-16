@@ -52,5 +52,8 @@ class InlineJobRunner:
     def get(self, job_id: str) -> JobInfo | None:
         return self._jobs.get(job_id)
 
+    def cancel(self, job_id: str) -> JobInfo | None:
+        return self._jobs.get(job_id)  # submit の中で終わるので、中止できるジョブはない
+
     def active(self) -> list[JobInfo]:
         return [j for j in self._jobs.values() if j.state in ("queued", "running")]

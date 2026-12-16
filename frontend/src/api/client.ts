@@ -116,6 +116,8 @@ export const api = {
   getJob: (id: string) => request<Job>('GET', `/api/jobs/${encodeURIComponent(id)}`),
   /** 実行中・待機中のジョブ（終わったジョブは返さない）。再読み込み後に進捗へ戻るために使う。 */
   listActiveJobs: () => request<Job[]>('GET', '/api/jobs'),
+  /** 中止を求める。実行中のジョブは次の区切りで止まる（応答の時点では running のことがある）。 */
+  cancelJob: (id: string) => request<Job>('POST', `/api/jobs/${encodeURIComponent(id)}/cancel`),
 };
 
 /** 設定は全置換 API。常に最新を取得してから変更を重ね、古いフォームによる上書きを防ぐ。 */

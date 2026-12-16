@@ -2,8 +2,9 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useState } from 'react';
 import { api, errorMessage } from '../../api/client';
 import { qk, useModel, useModels, useSaveSettings, useSettings, useTrainSummary } from '../../api/queries';
-import type { Job, ModelDetail } from '../../api/types';
+import { isTerminal, type Job, type ModelDetail } from '../../api/types';
 import { Badge, Button, Card, ErrorNote, inputCls, PageHeader, pct, ProgressBar } from '../../components/ui';
+import { CancelJobButton, isCancelled } from '../../components/CancelJobButton';
 import { ProgressFacts } from '../../components/ProgressFacts';
 import { useJob } from '../../hooks/useJob';
 import { toast, useUi } from '../../stores';
@@ -32,7 +33,8 @@ export function TrainingPage() {
       const v = (j.result as { model_version?: number } | null)?.model_version;
       if (typeof v === 'number') setSelected(v);
       toast.success(`学習が完了した（版 ${v ?? '?'}）。受信箱の分類結果は古い扱いになる`);
-    } else toast.error(`学習に失敗した：${j.error?.message ?? ''}`);
+    } else if (isCancelled(j)) toast.info('学習を中止した。計算済みのハッシュと特徴は次の学習で使う');
+    else toast.error(`学習に失敗した：${j.error?.message ?? ''}`);
   });
 
   const start = useMutation({
@@ -78,6 +80,7 @@ export function TrainingPage() {
               <Button variant="primary" disabled={running || start.isPending || !s} onClick={() => start.mutate()}>
                 {running ? '学習中…' : '学習を開始'}
               </Button>
+              {job && !finished && !isTerminal(job) && <CancelJobButton job={job} />}
               <span className="text-xs text-muted">
                 {s?.last_model_version != null ? `前回の版：${s.last_model_version}` : '未学習'}
                 {s && s.n_uncached > 0 && ` / 特徴の未計算：${s.n_uncached} 枚`}
@@ -85,8 +88,8 @@ export function TrainingPage() {
             </div>
             {job && !finished && <JobProgress job={job} via={via} />}
             {finished && (
-              <div className={`mt-3 rounded-md border px-3 py-2 ${finished.state === 'succeeded' ? 'border-ok bg-ok-soft text-ok' : 'border-danger bg-danger-soft text-danger'}`} role="status">
-                {finished.state === 'succeeded' ? <FinishedSummary result={finished.result} /> : `失敗：${finished.error?.message ?? '不明なエラー'}`}
+              <div className={`mt-3 rounded-md border px-3 py-2 ${finished.state === 'succeeded' ? 'border-ok bg-ok-soft text-ok' : isCancelled(finished) ? 'border-border bg-surface2 text-muted' : 'border-danger bg-danger-soft text-danger'}`} role="status">
+                {finished.state === 'succeeded' ? <FinishedSummary result={finished.result} /> : isCancelled(finished) ? '中止した。計算済みのハッシュと特徴は残っているので、次の学習は続きから計算する' : `失敗：${finished.error?.message ?? '不明なエラー'}`}
               </div>
             )}
           </Card>

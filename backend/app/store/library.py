@@ -297,7 +297,11 @@ class LibraryStore:
                 self._flush(upserts)
                 last_flush = now
             if now - last_report >= REPORT_SECONDS:
-                report(n, total, "scan", detail())
+                try:
+                    report(n, total, "scan", detail())
+                except BaseException:
+                    self._flush(upserts)  # 中止（JOB_CANCELLED は進捗の報告から送出される）でも計算済みを残す
+                    raise
                 last_report = now
         # 消えた画像の行は、走査を最後まで終えたときだけ消す（途中で止まった走査では判断できない）
         # 入らなかったフォルダの行は残す（除外を外したときに再計算しない）

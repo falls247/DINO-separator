@@ -4,12 +4,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ApiError, api, errorMessage } from '../../api/client';
 import { qk, useInboxList, useModels, useSettings, useTree } from '../../api/queries';
-import type { InboxItem, InboxSort, ItemFlag, ItemStatus } from '../../api/types';
+import { isTerminal, type InboxItem, type InboxSort, type ItemFlag, type ItemStatus } from '../../api/types';
 import { ConfirmDialog } from '../../components/Dialog';
 import { FolderPicker } from '../../components/FolderPicker';
 import { Badge, Button, inputCls, ProgressBar } from '../../components/ui';
 import { useDebounced } from '../../hooks/useDebounced';
 import { useElementWidth } from '../../hooks/useElementWidth';
+import { CancelJobButton, isCancelled } from '../../components/CancelJobButton';
 import { ProgressFacts } from '../../components/ProgressFacts';
 import { useJob } from '../../hooks/useJob';
 import { toast, useToasts, useUi } from '../../stores';
@@ -162,7 +163,8 @@ export function InboxPage() {
       const n = (j.result as { n_classified?: number } | null)?.n_classified ?? 0;
       toast.success(`${n} 件を分類した`);
       setTab((t) => (t === 'unclassified' ? 'predicted' : t));
-    } else toast.error(`分類に失敗した：${j.error?.message ?? ''}`);
+    } else if (isCancelled(j)) toast.info('分類を中止した。済んだ項目の分類結果は残る');
+    else toast.error(`分類に失敗した：${j.error?.message ?? ''}`);
   });
 
   const startClassify = async (ids: string[] | null) => {
@@ -414,7 +416,10 @@ export function InboxPage() {
         {classifyJob && (
           <div className="mt-2 max-w-xl">
             <ProgressBar done={classifyJob.progress.done} total={classifyJob.progress.total} label={`分類中（${via === 'sse' ? 'SSE' : via === 'poll' ? 'ポーリング' : '接続中'}）`} />
-            <ProgressFacts progress={classifyJob.progress} />
+            <div className="mt-1 flex items-start justify-between gap-3">
+              <ProgressFacts progress={classifyJob.progress} />
+              {!isTerminal(classifyJob) && <CancelJobButton job={classifyJob} />}
+            </div>
           </div>
         )}
         {upload.state && (

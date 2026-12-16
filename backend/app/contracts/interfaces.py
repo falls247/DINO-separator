@@ -120,6 +120,11 @@ class JobRunner(Protocol):
         """queued・running のジョブ（作成順）。画面の再読み込み後に進捗へ戻るために使う。"""
         ...
 
+    def cancel(self, job_id: str) -> JobInfo | None:
+        """中止を求める。queued はその場で failed（JOB_CANCELLED）にする。running は次に進捗を
+        報告したときに AppError(JOB_CANCELLED) で止める。終わったジョブはそのまま返す。ないなら None。"""
+        ...
+
 
 class FeatureStore(Protocol):
     """特徴の取得とキャッシュ（実装 TB）。
@@ -132,6 +137,9 @@ class FeatureStore(Protocol):
     ) -> FeatureResult: ...
     def has(self, sha256: str) -> bool: ...
     def signature(self) -> FeatureSignature: ...
+    def release(self) -> None:
+        """抽出器のモデルを GPU（VRAM）から外す。次に計算するときに読み直す。ジョブの中止で呼ぶ。"""
+        ...
 
 
 class Trainer(Protocol):

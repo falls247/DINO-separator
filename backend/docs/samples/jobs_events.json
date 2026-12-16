@@ -8,6 +8,7 @@
     "phase": "evaluate",
     "detail": null
   },
+  "cancel_requested": false,
   "error": null,
   "result": {
     "model_version": 2,

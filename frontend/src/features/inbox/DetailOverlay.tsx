@@ -9,7 +9,7 @@ export function DetailOverlay({ item, count, unknownConfigured, actions, onClose
   return (
     <div className="fixed inset-0 z-40 flex bg-black/80" role="dialog" aria-label="拡大表示" aria-modal="false">
       <div className="flex min-w-0 flex-1 items-center justify-center p-4" onClick={onClose}>
-        <img src={imageUrl.full(item.id)} alt={item.filename} className="max-h-full max-w-full object-contain" />
+        <img src={imageUrl.full(item)} alt={item.filename} className="max-h-full max-w-full object-contain" />
       </div>
       <aside className="flex w-80 shrink-0 flex-col overflow-auto border-l border-border bg-surface p-4">
         <div className="mb-2 flex items-start justify-between gap-2">

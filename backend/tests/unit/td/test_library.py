@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 import app.store.library as library_mod
+from app.contracts.types import ProgressDetail
 from tests.unit.td.conftest import Env, make_image
 
 
@@ -43,7 +44,7 @@ def test_scan_tree_counts_and_skips(env: Env) -> None:
     assert res.status_code == 200
     tree = res.json()
     # ツリーはファイルを開かないので、壊れた画像も拡張子で数える
-    assert tree["summary"] == {"n_targets": 2, "n_destinations": 3, "n_images": 8}
+    assert tree["summary"] == {"n_targets": 2, "n_destinations": 3, "n_images": 8, "n_unhashed": 8}
     assert tree["unreadable"] == []
     root = tree["root"]
     assert root["total_count"] == 8
@@ -251,8 +252,118 @@ def test_tree_and_summary_do_not_open_files(env: Env, monkeypatch: pytest.Monkey
 
 
 def test_training_samples_reports_scan_progress(env: Env) -> None:
+    """一覧作成 → ハッシュ計算の順に報告し、最後は done == total。計算済みの画像は total とバイト数に入れない。"""
+    make_image(env.library / "A" / "old.png", 0)
+    env.lib_store().training_samples()
+    new = [make_image(env.library / "A" / f"{i}.png", i) for i in range(1, 3)]
+    broken = env.library / "A" / "broken.png"
+    broken.write_bytes(b"not an image")  # 最後に読む画像が失敗しても done は total に届く
+    events: list[tuple[int, int, str, ProgressDetail | None]] = []
+    env.lib_store().training_samples(lambda *a: events.append(a))
+
+    assert all(e[2] == "scan" for e in events)
+    stages = [e[3].stage for e in events if e[3] is not None]
+    assert stages[0] == "listing" and stages[-1] == "hashing"
+    assert stages == sorted(stages, key=["listing", "hashing"].index)
+    done, total, _, last = events[-1]
+    assert last is not None
+    assert (done, total) == (3, 3)
+    assert (last.computed, last.cached, last.failed) == (2, 1, 1)
+    size = sum(p.stat().st_size for p in [*new, broken])
+    assert last.bytes_done == last.bytes_total == size
+
+
+def test_switching_library_root_keeps_hashes(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    """正解ルートを切り替えても、外になった行は消えない。/lib と /lib2 を取り違えない。"""
+    root_a = env.library
+    root_b = env.tmp / (root_a.name + "2")  # 文字列の前方一致では root_a の配下に見える
     for i in range(3):
+        make_image(root_a / "A" / f"{i}.png", i)
+    make_image(root_b / "B" / "x.png", 99)
+    calls: list[Path] = []
+    real = library_mod.sha256_file
+    monkeypatch.setattr(library_mod, "sha256_file", lambda p: (calls.append(p), real(p))[1])
+
+    assert len(env.lib_store().training_samples()) == 3
+    env.settings.library_root = root_b
+    assert len(env.lib_store().training_samples()) == 1
+    env.settings.library_root = root_a
+    assert len(env.lib_store().training_samples()) == 3
+    assert len(calls) == 4  # A の3枚は戻したときに再計算しない
+    env.settings.library_root = root_b
+    calls.clear()
+    assert len(env.lib_store().training_samples()) == 1
+    assert calls == []  # A の走査で B の行（/lib2）を消していない
+
+    (root_a / "A" / "0.png").unlink()
+    env.settings.library_root = root_a
+    env.lib_store().training_samples()
+    with env.container.db.connect() as conn:
+        paths = {r["path"] for r in conn.execute("SELECT path FROM images")}
+    assert str(root_a / "A" / "0.png") not in paths  # 配下の消えた画像の行は消す
+    assert str(root_b / "B" / "x.png") in paths
+
+
+def test_excluded_folder_is_not_hashed(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    """除外フォルダは学習の走査で中身を読まない。ツリーには出る。外すと計算し、戻しても行は残る。"""
+    for i in range(2):
         make_image(env.library / "A" / f"{i}.png", i)
-    events: list[tuple[int, int, str]] = []
-    env.lib_store().training_samples(lambda d, t, p: events.append((d, t, p)))
-    assert events[0] == (0, 3, "scan") and events[-1] == (3, 3, "scan")
+        make_image(env.library / "X" / "sub" / f"{i}.png", 10 + i)
+    env.settings.set_excluded_paths(["X"])
+    calls: list[Path] = []
+    real = library_mod.sha256_file
+    monkeypatch.setattr(library_mod, "sha256_file", lambda p: (calls.append(p), real(p))[1])
+
+    assert {s.dest_path for s in env.lib_store().training_samples()} == {"A"}
+    assert all("X" not in p.parts for p in calls)
+    tree = env.client.get("/api/library/tree").json()
+    assert _node(tree, "X/sub")["direct_count"] == 2  # 中身はツリーに出る（除外を外せる）
+    assert _node(tree, "X/sub")["excluded_by_parent"] is True
+    assert tree["summary"]["n_images"] == 2
+    s = env.lib_store().summary()
+    assert (s.n_images, s.n_unhashed, s.n_destinations) == (2, 0, 1)
+
+    env.settings.set_excluded_paths([])
+    assert len(env.lib_store().training_samples()) == 4
+    assert len(calls) == 4  # 外したら計算する
+    env.settings.set_excluded_paths(["X"])
+    env.lib_store().training_samples()
+    env.settings.set_excluded_paths([])
+    env.lib_store().training_samples()
+    assert len(calls) == 4  # 除外中の走査で X の行を消していない
+
+
+def test_follows_dir_links_outside_root(env: Env) -> None:
+    """正解ルートの外を指すリンクはツリーと学習に出る。同じ先への2本目・上位・temp・中を指すリンクは辿らない。"""
+    outside = env.tmp / "ext"
+    for i in range(2):
+        make_image(outside / "sub" / f"{i}.png", 20 + i)
+    make_image(env.library / "A" / "a.png", 1)
+    os.symlink(outside, env.library / "L")
+    os.symlink(outside / "sub", env.library / "M")  # 辿り済みの先と重なる
+    os.symlink(env.tmp, env.library / "A" / "up")  # 正解ルートの上位（ループ）
+    os.symlink(env.temp, env.library / "T")
+    os.symlink(env.library / "A", env.library / "inner")  # 中を指す（二重計上）
+
+    tree = env.client.get("/api/library/tree").json()
+    assert [c["path"] for c in tree["root"]["children"]] == ["A", "L"]
+    assert _node(tree, "L/sub")["direct_count"] == 2
+    samples = env.lib_store().training_samples()
+    assert sorted(s.dest_path for s in samples) == ["A", "L/sub", "L/sub"]
+    assert {s.ref.abs_path for s in samples if s.dest_path == "L/sub"} == {
+        env.library.resolve() / "L" / "sub" / f"{i}.png" for i in range(2)
+    }
+
+
+def test_unreachable_link_keeps_hashes(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    """リンク先に届かない間（ドライブ未接続など）も、配下のハッシュの行を消さない。戻れば再計算しない。"""
+    outside = env.tmp / "ext"
+    make_image(outside / "sub" / "0.png", 1)
+    os.symlink(outside, env.library / "L")
+    assert len(env.lib_store().training_samples()) == 1
+    outside.rename(env.tmp / "ext_off")
+    assert env.lib_store().training_samples() == []
+    assert ("L", "link target not found") in env.lib_store().scan().unreadable
+    (env.tmp / "ext_off").rename(outside)
+    monkeypatch.setattr(library_mod, "sha256_file", lambda p: pytest.fail(f"rehashed {p}"))
+    assert len(env.lib_store().training_samples()) == 1

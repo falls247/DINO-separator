@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import json
 import logging
 from pathlib import Path
@@ -166,7 +167,9 @@ class DinoExtractor:
         return l2_normalize(vec)
 
     def close(self) -> None:
+        """モデルを外して VRAM を返す。次の embed で読み直す。"""
         self._model = None
+        gc.collect()  # 参照の循環で残ったテンソルも回収してから、キャッシュを返す
         try:
             import torch
 

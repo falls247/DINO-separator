@@ -175,6 +175,114 @@
         }
       }
     },
+    "/api/jobs": {
+      "get": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "List Active Jobs",
+        "description": "実行中・待機中のジョブだけを返す（終わったジョブは返さない）。kind で絞り込める。",
+        "operationId": "list_active_jobs",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "train",
+                    "classify"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Kind"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/JobResponse"
+                  },
+                  "title": "Response List Active Jobs"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "入力が不正、またはパスが範囲外",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "対象が存在しない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "状態が合わない（MODEL_NOT_READY、UNKNOWN_DEST_NOT_SET、UNDO_NOT_POSSIBLE）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "ファイルが大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "入力検証エラー（VALIDATION_ERROR）、学習データ不足（NOT_ENOUGH_DATA）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "想定外のエラー",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/jobs/{job_id}": {
       "get": {
         "tags": [
@@ -182,6 +290,99 @@
         ],
         "summary": "Read Job",
         "operationId": "read_job",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "入力が不正、またはパスが範囲外",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "対象が存在しない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "状態が合わない（MODEL_NOT_READY、UNKNOWN_DEST_NOT_SET、UNDO_NOT_POSSIBLE）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "ファイルが大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "入力検証エラー（VALIDATION_ERROR）、学習データ不足（NOT_ENOUGH_DATA）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "想定外のエラー",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs/{job_id}/cancel": {
+      "post": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Cancel Job",
+        "description": "中止を求める。待機中はその場で、実行中は次の区切り（進捗の報告）で failed（JOB_CANCELLED）になる。\n終わったジョブはそのまま返す。",
+        "operationId": "cancel_job",
         "parameters": [
           {
             "name": "job_id",
@@ -2247,6 +2448,7 @@
               "UNKNOWN_DEST_NOT_SET",
               "UNDO_NOT_POSSIBLE",
               "JOB_FAILED",
+              "JOB_CANCELLED",
               "INTERNAL"
             ],
             "title": "Code"
@@ -2389,6 +2591,10 @@
             "type": "integer",
             "title": "Size Bytes"
           },
+          "sha256": {
+            "type": "string",
+            "title": "Sha256"
+          },
           "status": {
             "type": "string",
             "enum": [
@@ -2460,6 +2666,7 @@
           "width",
           "height",
           "size_bytes",
+          "sha256",
           "status",
           "added_at"
         ],
@@ -2584,6 +2791,7 @@
                   "UNKNOWN_DEST_NOT_SET",
                   "UNDO_NOT_POSSIBLE",
                   "JOB_FAILED",
+                  "JOB_CANCELLED",
                   "INTERNAL"
                 ]
               },
@@ -2661,6 +2869,7 @@
               "UNKNOWN_DEST_NOT_SET",
               "UNDO_NOT_POSSIBLE",
               "JOB_FAILED",
+              "JOB_CANCELLED",
               "INTERNAL"
             ],
             "title": "Code"
@@ -2704,6 +2913,16 @@
               }
             ],
             "title": "Phase"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JobProgressDetail"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -2712,6 +2931,101 @@
           "total"
         ],
         "title": "JobProgress"
+      },
+      "JobProgressDetail": {
+        "properties": {
+          "stage": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "listing",
+                  "hashing"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stage"
+          },
+          "todo": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Todo"
+          },
+          "computed": {
+            "type": "integer",
+            "title": "Computed",
+            "default": 0
+          },
+          "cached": {
+            "type": "integer",
+            "title": "Cached",
+            "default": 0
+          },
+          "failed": {
+            "type": "integer",
+            "title": "Failed",
+            "default": 0
+          },
+          "bytes_done": {
+            "type": "integer",
+            "title": "Bytes Done",
+            "default": 0
+          },
+          "bytes_total": {
+            "type": "integer",
+            "title": "Bytes Total",
+            "default": 0
+          },
+          "rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rate"
+          },
+          "rate_unit": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "bytes",
+                  "items"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rate Unit"
+          },
+          "eta_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Eta S"
+          }
+        },
+        "type": "object",
+        "title": "JobProgressDetail",
+        "description": "進捗の内訳（types.ProgressDetail と同じ項目）。実行中だけ返す。"
       },
       "JobResponse": {
         "properties": {
@@ -2739,6 +3053,11 @@
           },
           "progress": {
             "$ref": "#/components/schemas/JobProgress"
+          },
+          "cancel_requested": {
+            "type": "boolean",
+            "title": "Cancel Requested",
+            "default": false
           },
           "error": {
             "anyOf": [
@@ -2857,6 +3176,11 @@
           "n_images": {
             "type": "integer",
             "title": "N Images"
+          },
+          "n_unhashed": {
+            "type": "integer",
+            "title": "N Unhashed",
+            "default": 0
           }
         },
         "type": "object",
@@ -3735,6 +4059,7 @@
                   "UNKNOWN_DEST_NOT_SET",
                   "UNDO_NOT_POSSIBLE",
                   "JOB_FAILED",
+                  "JOB_CANCELLED",
                   "INTERNAL"
                 ]
               },

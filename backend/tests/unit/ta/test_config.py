@@ -228,3 +228,24 @@ def test_temp_may_be_inside_library(tmp_path: Path, lib: str, tmp: str, ok: bool
         with pytest.raises(AppError) as ei:
             cfg.update(body)
         assert "[paths.temp_dir]" in ei.value.message
+
+
+def test_excluded_from_settings_api(env: Path, cfg: ConfigSettings) -> None:
+    """設定 API から除外を変えると config.toml に入る。隠しフォルダと temp は [training.excluded] で拒否。"""
+    body = cfg.snapshot().settings.model_copy(deep=True)
+    body.training.excluded = ["A", "消えた/フォルダ"]  # 存在しないフォルダも受け付ける
+    cfg.update(body)
+    assert ConfigSettings(env / "config.toml").excluded_paths() == ["A", "消えた/フォルダ"]
+    (env / "library" / "inbox").mkdir()
+    body.paths.temp_dir = str(env / "library" / "inbox")
+    body.training.excluded = []
+    cfg.update(body)  # temp を正解ルートの配下に置くのは可
+    for bad in ([".cache"], ["A/.git"], ["inbox"], ["inbox/sub"]):
+        body.training.excluded = bad
+        with pytest.raises(AppError) as ei:
+            cfg.update(body)
+        assert ei.value.code == "INVALID_SETTINGS"
+        assert ei.value.message.startswith("[training.excluded]")
+        with pytest.raises(AppError):
+            cfg.set_excluded_paths(bad)
+    assert ConfigSettings(env / "config.toml").excluded_paths() == []

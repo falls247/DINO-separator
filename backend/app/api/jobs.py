@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from collections.abc import AsyncIterator
 
 import anyio.to_thread
@@ -10,7 +11,13 @@ from fastapi import APIRouter, Depends
 from sse_starlette.sse import EventSourceResponse
 
 from app.api import unique_id
-from app.contracts.api_models import JobError, JobProgress, JobResponse
+from app.contracts.api_models import (
+    JobError,
+    JobKindName,
+    JobProgress,
+    JobProgressDetail,
+    JobResponse,
+)
 from app.contracts.errors import AppError
 from app.contracts.interfaces import JobRunner
 from app.contracts.types import JobInfo
@@ -25,7 +32,17 @@ def job_to_response(job: JobInfo) -> JobResponse:
             "id": job.id,
             "kind": job.kind,
             "state": job.state,
-            "progress": JobProgress(done=job.done, total=job.total, phase=job.phase),
+            "progress": JobProgress(
+                done=job.done,
+                total=job.total,
+                phase=job.phase,
+                detail=(
+                    JobProgressDetail.model_validate(dataclasses.asdict(job.detail))
+                    if job.detail is not None
+                    else None
+                ),
+            ),
+            "cancel_requested": job.cancel_requested,
             "error": JobError.model_validate(job.error) if job.error else None,
             "result": job.result,
             "created_at": job.created_at,
@@ -46,9 +63,27 @@ def _get_job(runner: JobRunner, job_id: str) -> JobInfo:
     return job
 
 
+@router.get("/jobs", response_model=list[JobResponse])
+def list_active_jobs(
+    kind: JobKindName | None = None, runner: JobRunner = Depends(get_job_runner)
+) -> list[JobResponse]:
+    """実行中・待機中のジョブだけを返す（終わったジョブは返さない）。kind で絞り込める。"""
+    return [job_to_response(j) for j in runner.active() if kind is None or j.kind == kind]
+
+
 @router.get("/jobs/{job_id}", response_model=JobResponse)
 def read_job(job_id: str, runner: JobRunner = Depends(get_job_runner)) -> JobResponse:
     return job_to_response(_get_job(runner, job_id))
+
+
+@router.post("/jobs/{job_id}/cancel", response_model=JobResponse)
+def cancel_job(job_id: str, runner: JobRunner = Depends(get_job_runner)) -> JobResponse:
+    """中止を求める。待機中はその場で、実行中は次の区切り（進捗の報告）で failed（JOB_CANCELLED）になる。
+    終わったジョブはそのまま返す。"""
+    job = runner.cancel(job_id)
+    if job is None:
+        raise AppError("NOT_FOUND", f"job not found: {job_id}")
+    return job_to_response(job)
 
 
 @router.get(

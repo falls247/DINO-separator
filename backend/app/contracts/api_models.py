@@ -106,6 +106,7 @@ class LibraryTreeSummary(BaseModel):
     n_targets: int
     n_destinations: int
     n_images: int
+    n_unhashed: int = 0  # ハッシュ未計算の画像数（学習の開始時に計算する）
 
 
 class UnreadableImage(BaseModel):
@@ -150,6 +151,8 @@ class InboxItem(BaseModel):
     width: int
     height: int
     size_bytes: int
+    # 画像の内容のハッシュ。フロントは画像の URL に付け、同じ名前で中身が変わったらキャッシュを使わない
+    sha256: str
     status: ItemStatus
     hold_reason: HoldReason | None = None
     flags: list[ItemFlag] = Field(default_factory=list)
@@ -241,10 +244,26 @@ class UndoResponse(BaseModel):
 
 
 # ---------------------------------------------------------------- jobs / train / classify
+class JobProgressDetail(BaseModel):
+    """進捗の内訳（types.ProgressDetail と同じ項目）。実行中だけ返す。"""
+
+    stage: Literal["listing", "hashing"] | None = None
+    todo: int | None = None
+    computed: int = 0
+    cached: int = 0
+    failed: int = 0
+    bytes_done: int = 0
+    bytes_total: int = 0
+    rate: float | None = None  # rate_unit が bytes なら B/秒、items なら枚/秒
+    rate_unit: Literal["bytes", "items"] | None = None
+    eta_s: float | None = None  # 残り時間の目安（秒）。速度が出るまでは None
+
+
 class JobProgress(BaseModel):
     done: int
     total: int
     phase: JobPhaseName | None = None
+    detail: JobProgressDetail | None = None
 
 
 class JobError(BaseModel):
@@ -257,6 +276,7 @@ class JobResponse(BaseModel):
     kind: JobKindName
     state: JobStateName
     progress: JobProgress
+    cancel_requested: bool = False  # 中止を受け付け、止まるのを待っている
     error: JobError | None = None
     result: dict[str, Any] | None = None
     created_at: datetime | None = None

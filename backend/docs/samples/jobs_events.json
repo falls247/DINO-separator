@@ -5,8 +5,10 @@
   "progress": {
     "done": 1,
     "total": 1,
-    "phase": "evaluate"
+    "phase": "evaluate",
+    "detail": null
   },
+  "cancel_requested": false,
   "error": null,
   "result": {
     "model_version": 2,

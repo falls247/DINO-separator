@@ -8,6 +8,7 @@ import { InboxPage } from './features/inbox/InboxPage';
 import { LibraryPage } from './features/library/LibraryPage';
 import { SettingsPage } from './features/settings/SettingsPage';
 import { TrainingPage } from './features/training/TrainingPage';
+import { useResumeJobs } from './hooks/useResumeJobs';
 import { useUi } from './stores';
 import { useEffect } from 'react';
 
@@ -21,6 +22,7 @@ const NAV = [
 
 function Shell() {
   const setHelpOpen = useUi((s) => s.setHelpOpen);
+  useResumeJobs();
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;

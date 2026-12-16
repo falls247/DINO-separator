@@ -51,17 +51,17 @@ def test_same_name_gets_number_and_never_overwrites(env: Env) -> None:
     assert len(files) == 4
 
 
-@pytest.mark.parametrize("kind", ["dotdot", "abs_outside", "symlink_escape", "root", "hidden", "temp"])
+@pytest.mark.parametrize("kind", ["dotdot", "abs_outside", "symlink_to_temp", "root", "hidden", "temp"])
 def test_out_of_root_destinations_are_rejected(env: Env, kind: str) -> None:
     make_image(env.temp / "a.png", 1)
     outside = env.tmp / "outside"
     outside.mkdir()
     (env.library / "A").mkdir()
-    os.symlink(outside, env.library / "A" / "link")
+    os.symlink(env.temp, env.library / "A" / "link")  # temp を指すリンクは辿らない
     dest = {
         "dotdot": "../outside",
         "abs_outside": str(outside),
-        "symlink_escape": "A/link",
+        "symlink_to_temp": "A/link",
         "root": "",
         "hidden": ".git",
         "temp": "../temp",
@@ -72,6 +72,27 @@ def test_out_of_root_destinations_are_rejected(env: Env, kind: str) -> None:
     assert (env.temp / "a.png").exists()
     assert list(outside.iterdir()) == [] and not (env.temp / "a (1).png").exists()
     assert env.client.get("/api/operations").json()["total"] == 0
+
+
+def test_save_into_linked_folder_and_undo(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    """正解ルートの外を指すリンクの中へ保存でき、学習ではリンク名で1回だけ出る（ハッシュも再計算しない）。取り消せる。"""
+    make_image(env.temp / "a.png", 1)
+    outside = env.tmp / "outside"
+    (outside / "sub").mkdir(parents=True)
+    os.symlink(outside, env.library / "L")
+    res = env.act(env.item_id("a.png"), "save", "L/sub")
+    assert res["ok"] is True
+    assert (outside / "sub" / "a.png").exists() and not (env.temp / "a.png").exists()
+    import app.store.library as library_mod
+
+    monkeypatch.setattr(library_mod, "sha256_file", lambda p: pytest.fail(f"rehashed {p}"))
+    samples = env.lib_store().training_samples()
+    assert [(s.dest_path, s.ref.abs_path) for s in samples] == [
+        ("L/sub", env.library.resolve() / "L" / "sub" / "a.png")
+    ]
+    status, body = _undo(env, res["operation_id"])
+    assert status == 200 and (env.temp / "a.png").exists()
+    assert list((outside / "sub").iterdir()) == []
 
 
 def test_batch_continues_after_failure(env: Env) -> None:

@@ -98,3 +98,53 @@ def test_restart_fails_unfinished(db: Database) -> None:
     assert [s.state for s in states if s] == ["failed", "failed", "succeeded"]
     assert states[1] is not None and states[1].error is not None
     assert states[1].error["code"] == "JOB_FAILED"
+
+
+def test_rate_meter_uses_recent_work_and_skips_cached() -> None:
+    """速度は量が増え始めてから測り、残りはキャッシュ済みを除いた量で出す。基準が変わると測り直す。"""
+    from app.contracts.types import ProgressDetail
+    from app.core.jobs import _RateMeter
+
+    m = _RateMeter()
+    for t, cached in ((0.0, 0), (5.0, 500), (10.0, 900)):  # キャッシュ済みを数えている途中（todo 未確定）
+        assert m.measure(t, cached, 1000, ProgressDetail(cached=cached))[1:] == (None, None)
+
+    def extract(computed: int, cached: int = 900) -> ProgressDetail:
+        return ProgressDetail(todo=100, computed=computed, cached=cached)
+
+    assert m.measure(0.0, 900, 1000, extract(0)) == ("items", None, None)
+    assert m.measure(30.0, 900, 1000, extract(0)) == ("items", None, None)  # モデルの読み込み
+    m.measure(31.0, 910, 1000, extract(10))
+    unit, rate, eta = m.measure(33.0, 930, 1000, extract(30))
+    assert unit == "items" and rate == pytest.approx(10.0)  # 読み込みの 30 秒を含めない
+    assert eta == pytest.approx(7.0)  # 残りは 100 - 30 枚（キャッシュ済み 900 枚は除く）
+    assert m.measure(34.0, 0, 5, None)[1:] == (None, None)  # 段階が変わり基準が変わった
+
+
+def test_cancel_running_and_queued(db: Database) -> None:
+    """実行中は次の進捗の報告で止まり、待機中は実行されない。終わったら同じ kind を新しく投入できる。"""
+    runner = SqliteJobRunner(db, flush_interval=0)
+    started, go = threading.Event(), threading.Event()
+    reached: list[str] = []
+
+    def long_job(progress):  # type: ignore[no-untyped-def]
+        progress(0, 2, "extract")
+        started.set()
+        go.wait(5)
+        progress(1, 2, "extract")  # ここで止まる
+        reached.append("after")
+        return {}
+
+    running = runner.submit("train", long_job)
+    queued = runner.submit("classify", lambda p: reached.append("queued") or {})
+    assert started.wait(5)
+    assert runner.cancel(queued).state == "failed"  # type: ignore[union-attr]
+    assert runner.cancel(running).cancel_requested is True  # type: ignore[union-attr]
+    go.set()
+    job = wait(runner, running)
+    assert job.state == "failed" and job.error == {"code": "JOB_CANCELLED", "message": "cancelled by user"}
+    assert reached == []
+    assert wait(runner, queued).error["code"] == "JOB_CANCELLED"  # type: ignore[index]
+    assert runner.cancel(running).state == "failed"  # type: ignore[union-attr]  終わったジョブはそのまま
+    assert runner.cancel("job_missing") is None
+    assert runner.submit("train", lambda p: {}) != running

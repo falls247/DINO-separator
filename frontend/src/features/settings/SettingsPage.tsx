@@ -1,9 +1,10 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { createContext, useContext, useState, type ReactNode } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
+import { ExclusionsField, normalizeExcluded } from './ExclusionsField';
 import { parseIssues, type Issues } from './issues';
-import { ApiError, errorMessage, patchSettings } from '../../api/client';
+import { api, ApiError, errorMessage, patchSettings } from '../../api/client';
 import { qk, useSettings } from '../../api/queries';
-import type { SettingsBody, SettingsResponse } from '../../api/types';
+import type { SettingsBody, SettingsResponse, TreeNode } from '../../api/types';
 import { ConfirmDialog } from '../../components/Dialog';
 import { Badge, Button, Card, ErrorNote, inputCls, PageHeader } from '../../components/ui';
 import { toast, useUi } from '../../stores';
@@ -27,6 +28,19 @@ function Field({ label, hint, children, k }: { label: string; hint?: string; chi
   );
 }
 
+function folderPaths(root: TreeNode): string[] {
+  const out: string[] = [];
+  const walk = (n: TreeNode) => {
+    for (const c of n.children ?? []) {
+      if (c.is_unknown_dest) continue;
+      out.push(c.path);
+      walk(c);
+    }
+  };
+  walk(root);
+  return out;
+}
+
 function NumInput({ label, value, onChange, min, max, step }: { label: string; value: number | undefined; onChange: (v: number) => void; min?: number; max?: number; step?: number }) {
   return (
     <input aria-label={label} type="number" className={`${inputCls} w-28 tnum`} value={value ?? ''} min={min} max={max} step={step} onChange={(e) => e.target.value !== '' && Number.isFinite(Number(e.target.value)) && onChange(Number(e.target.value))} />
@@ -41,14 +55,21 @@ export function SettingsPage() {
   const [fieldError, setFieldError] = useState<string | null>(null);
   const [last, setLast] = useState<{ at: number; res: SettingsResponse } | null>(null);
   const setTheme = useUi((s) => s.setTheme);
+  // 対象外フォルダの入力候補。読み込みを待たずに入力できる（届いたら候補に出す）
+  const tree = useQuery({ queryKey: qk.tree, queryFn: api.getTree, staleTime: 60_000 });
+  const suggestions = useMemo(() => (tree.data ? folderPaths(tree.data.root) : undefined), [tree.data]);
 
   const server = data?.settings;
   const cur = draft ?? server;
   const dirty = draft !== null && JSON.stringify(draft) !== JSON.stringify(server);
 
   const save = useMutation({
-    // 全置換 API。除外設定は別画面で更新され得るため、保存直前の最新値を使い、フォームの値だけを重ねる。
-    mutationFn: (body: SettingsBody) => patchSettings((fresh) => ({ ...body, training: fresh.training })),
+    // 全置換 API。除外設定はライブラリ画面でも更新され得るため、この画面で変えていなければ保存直前の最新値を使う。
+    mutationFn: (body: SettingsBody) => {
+      const mine = normalizeExcluded(body.training.excluded ?? []);
+      const changed = JSON.stringify(mine) !== JSON.stringify(normalizeExcluded(server?.training.excluded ?? []));
+      return patchSettings((fresh) => ({ ...body, training: { ...fresh.training, excluded: changed ? mine : fresh.training.excluded } }));
+    },
     onSuccess: (res) => {
       qc.setQueryData(qk.settings, res);
       void qc.invalidateQueries({ queryKey: qk.tree });
@@ -128,6 +149,12 @@ export function SettingsPage() {
           </Field>
           <Field k="paths.data_dir" label="データフォルダ" hint="config.toml で編集する（画面からは変更しない）">
             <span className="font-mono">{cur.paths.data_dir}</span>
+          </Field>
+        </Card>
+
+        <Card title="学習の対象外フォルダ">
+          <Field k="training.excluded" label="対象外のフォルダ" hint="正解ルートからの相対パス。配下のフォルダも対象外になり、ハッシュも特徴量も計算しない。ライブラリ画面のチェックと同じ設定。存在しないフォルダも指定できる。">
+            <ExclusionsField value={cur.training.excluded ?? []} suggestions={suggestions} onChange={(next) => update((s) => ({ ...s, training: { ...s.training, excluded: next } }))} />
           </Field>
         </Card>
 

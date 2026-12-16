@@ -78,9 +78,14 @@ function qs(params: Record<string, string | number | undefined>): string {
   return s ? `?${s}` : '';
 }
 
+// 画像は1時間キャッシュされる（Cache-Control）。temp で同じ名前のまま中身が変わっても項目 ID は変わらないため、
+// 内容のハッシュを URL に付けて別の URL にする（付けないと古い画像が出たままになる）。
+type ImageKey = { id: string; sha256: string };
+const imagePath = (it: ImageKey, kind: 'thumb' | 'full') =>
+  `/api/images/${encodeURIComponent(it.id)}/${kind}?v=${encodeURIComponent(it.sha256.slice(0, 16))}`;
 export const imageUrl = {
-  thumb: (id: string) => `/api/images/${encodeURIComponent(id)}/thumb`,
-  full: (id: string) => `/api/images/${encodeURIComponent(id)}/full`,
+  thumb: (it: ImageKey) => imagePath(it, 'thumb'),
+  full: (it: ImageKey) => imagePath(it, 'full'),
 };
 
 export const api = {
@@ -114,6 +119,10 @@ export const api = {
   undo: (operationId: string) => request<UndoResponse>('POST', `/api/operations/${encodeURIComponent(operationId)}/undo`),
 
   getJob: (id: string) => request<Job>('GET', `/api/jobs/${encodeURIComponent(id)}`),
+  /** 実行中・待機中のジョブ（終わったジョブは返さない）。再読み込み後に進捗へ戻るために使う。 */
+  listActiveJobs: () => request<Job[]>('GET', '/api/jobs'),
+  /** 中止を求める。実行中のジョブは次の区切りで止まる（応答の時点では running のことがある）。 */
+  cancelJob: (id: string) => request<Job>('POST', `/api/jobs/${encodeURIComponent(id)}/cancel`),
 };
 
 /** 設定は全置換 API。常に最新を取得してから変更を重ね、古いフォームによる上書きを防ぐ。 */

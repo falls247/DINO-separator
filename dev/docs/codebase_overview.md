@@ -116,6 +116,7 @@
 - `Database.transaction()` は `BEGIN IMMEDIATE`
 - フロントの受信箱は全ページを先に読み込み、描画だけを仮想化する（`@tanstack/react-virtual`）。選択とカーソルは DOM のフォーカスではなく ID で Zustand に持つ（仮想化で DOM が消えるため）
 - ジョブは kind を問わず `SqliteJobRunner` のワーカースレッド1本で直列に実行する（GPU を同時に使わないため）。`submit` は同じ kind が queued・running なら既存 ID を返す。進捗はメモリが正で、DB へは 1 秒に 1 回だけ書く。生成時に queued・running の行を failed（JOB_FAILED）にする
+- 特徴抽出（`CachedFeatureStore._run`）だけは、画像の読み込みと前処理（`_prepare`）を内部の `ThreadPoolExecutor`（`default_workers()`＝最大4本、名前は `preprocess`）で並べ、次のチャンクを投入してから今のチャンクを推論する（CPU の前処理と GPU の推論を重ねる）。先読みは1チャンクまで（ビューは1枚で数十 MB の float32）。結果は投入順に受け取り、推論・`_save`・件数・`report()` はジョブスレッドに残す。`_prepare` は DB・Settings に触れない（パラメータは呼び出し前に読んで渡す）。抜けるときは中止でも `shutdown(wait=True, cancel_futures=True)` で待ちを捨てる
 - 中止は協調的に行う。`SqliteJobRunner.cancel` は queued ならその場で failed にし（ワーカーは取り出したときに飛ばす）、running なら `cancel_requested` を立て、`on_progress` の中で `AppError(JOB_CANCELLED)` を送出する。ジョブ関数に中止の確認を書かない。止まるまでの遅れは進捗の報告の間隔（scan は `REPORT_SECONDS`、extract は1バッチ、fit は1ステップ）
 - ジョブ関数は `ProgressFn` を呼ぶだけでよい。内訳（`ProgressDetail`）は任意で、速度・残り時間は `SqliteJobRunner` の `_RateMeter` が直近 `RATE_WINDOW_SEC` 秒から出す（量が増え始めてから測るので、モデルの読み込みは入らない。基準（bytes・todo・work・done）が変わるか量が減ると測り直す。速度は計算した量だけで測り、キャッシュ済みは入れない。todo のない分類は残りの全枚数で見積もるので、キャッシュ済みが残っていれば長めに出る）。内訳はメモリだけに持ち、DB に書かない。`AppError` はそのコード、他の例外は JOB_FAILED としてジョブに記録される
 - SSE（`GET /api/jobs/{id}/events`）だけは `async def`。`runner.get` をスレッド経由で 200ms 間隔に読み、終了状態を送って閉じる。SSE のルートで同期 DB を直接呼ばない
@@ -140,7 +141,7 @@
 | `tests/unit/ta/test_paths.py` | `..`・絶対パス・Windows 形式・シンボリックリンクによる脱出の拒否、フォルダ名の検証 |
 | `tests/unit/ta/test_jobs.py` | 直列実行、失敗の記録、再起動時の後始末、重複投入、速度・残り時間（立ち上がりとキャッシュ済みを除く）、中止（実行中・待機中・終了後） |
 | `tests/unit/tb/test_preprocess.py` | 縦長・横長・正方形・極端な比率・小画像・透過・白黒・EXIF で、16 の倍数と比率の維持、タイルの被覆 |
-| `tests/unit/tb/test_features.py` | 2回目に計算しない、署名やパラメータ変更で再計算、移動・改名で再計算しない、OOM と壊れた画像で止まらない、進捗の内訳（キャッシュ済み・計算・失敗、todo が計算の前に出る） |
+| `tests/unit/tb/test_features.py` | 2回目に計算しない、署名やパラメータ変更で再計算、移動・改名で再計算しない、OOM と壊れた画像で止まらない、進捗の内訳（キャッシュ済み・計算・失敗、todo が計算の前に出る）、前処理のスレッド数を変えても特徴・失敗・進捗の列が同じ、中止で前処理のスレッドが残らない |
 | `tests/unit/tb/test_local_model.py` | パス指定の読み込み（小さな DINOv3 を CPU で）、次元と L2 正規化、close 後に読み直す、前処理設定なしの既定値、フォルダ・config・重みがない場合のエラー、識別子とキャッシュ |
 | `tests/unit/tb/test_dino_gpu.py`（gpu） | 実モデルの出力が L2 正規化され、同じ画像で同じ結果になる |
 | `tests/unit/td/test_files_safety.py` | 上書きしない・連番、範囲外の保存先の拒否、別ドライブ移動、取り消しの正常系と失敗系、削除箇所が1つだけであること |
@@ -174,6 +175,7 @@
 - 静的配信は `frontend/dist/index.html` があるときだけ有効。`/api/*` の未知のパスは JSON の NOT_FOUND を返す
 
 - 前処理の実装を変えたら `features.PREPROCESS_VERSION` を上げる。上げないと古いキャッシュが使われる
+- `ml/preprocess.py` の関数は前処理のスレッドから並列に呼ばれる。モジュールの状態を持たせない（PIL の画像は呼び出しごとに別）。速くするために `Image.draft`・GPU でのリサイズ・補間の変更を入れると出力が変わり、`PREPROCESS_VERSION` を上げて全件を再計算することになる
 - 特徴キャッシュの鍵は sha256＋model_id＋前処理版＋前処理パラメータ（長辺・重なり・短辺下限）。パスは鍵に含めない（移動・改名で再計算しない）。実体は `<data_dir>/features/<鍵ハッシュ>/<sha256>.npz`
 - torch・transformers をモジュールの先頭で import しない（`uv sync --no-group ml` の環境で単体テストが壊れる）。テストは numpy のダミー抽出器を注入する
 - DINOv3 の出力は [CLS, レジスター（`config.num_register_tokens` 個）, パッチ…]。パッチ平均はレジスターを除いて取る

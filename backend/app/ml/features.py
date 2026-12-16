@@ -4,6 +4,8 @@
   パラメータを鍵に含めるのは、長辺上限の変更（requires_reextract）で古い特徴を返さないため。
 - 実体：<data_dir>/features/<鍵ハッシュ>/<sha256>.npz。一時ファイル経由で os.replace する。
 - get_or_compute は1つのジョブスレッドからだけ呼ばれる前提（念のためロックで直列化）。
+  画像の読み込みと前処理だけを内部のスレッドプール（default_workers 本）で並べ、次のチャンクを推論と重ねる。
+  推論・保存・進捗の報告・件数はジョブスレッドに残す（中止は report の中で送出されるため）。
 - 掃除：`uv run python -m app.ml.features prune --data-dir DIR --model-id ID`
 """
 
@@ -15,7 +17,9 @@ import os
 import threading
 from collections import Counter, defaultdict
 from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -35,6 +39,36 @@ from app.store.db import Database
 
 PREPROCESS_VERSION = 2  # 2: CUDA の推論を fp16 から bf16 に変更（fp16 は DINOv3 で NaN になる）
 FEATURES_DIR = "features"
+
+
+def default_workers() -> int:
+    """前処理のスレッド数。1コアはジョブスレッド（推論・保存）に残し、最大4本。"""
+    return max(1, min(4, (os.cpu_count() or 2) - 1))
+
+
+def _prepare(
+    path: Path,
+    *,
+    long_side: int,
+    tile_overlap: float,
+    min_short_side: int,
+    mean: tuple[float, ...],
+    std: tuple[float, ...],
+) -> list[np.ndarray] | str:
+    """前処理のスレッドで動く。[全体ビュー, タイル...]、読めなければ理由の文字列。DB と Settings に触れない。"""
+    try:
+        img = load_image(path)
+        g, tiles = build_views(
+            img,
+            long_side=long_side,
+            tile_overlap=tile_overlap,
+            min_short_side=min_short_side,
+            mean=mean,
+            std=std,
+        )
+    except Exception as exc:  # 読めない・壊れた画像
+        return f"画像を読めない: {type(exc).__name__}: {str(exc)[:200]}"
+    return [g, *tiles]
 
 
 def model_identity(settings: Settings) -> str:
@@ -68,6 +102,7 @@ class CachedFeatureStore:
         db: Database,
         extractor: Extractor | None = None,
         extractor_factory: Callable[[str, Path | None], Extractor] | None = None,
+        workers: int | None = None,
     ) -> None:
         self._settings = settings
         self._db = db
@@ -76,6 +111,7 @@ class CachedFeatureStore:
         self._lazy: tuple[str, Extractor] | None = None  # (model_identity, 抽出器)
         self._lock = threading.Lock()
         self._batch_cap: int | None = None  # OOM で下げた上限。プロセス内で保持
+        self._workers = max(1, workers or default_workers())  # 前処理のスレッド数
 
     # --- FeatureStore ---
     def signature(self) -> FeatureSignature:
@@ -258,39 +294,50 @@ class CachedFeatureStore:
 
         if todo:
             ex = self._extractor()  # 重みの取得失敗は ModelLoadError のまま上へ（設定の問題）
-            mean, std = ex.mean, ex.std
+            prep = partial(
+                _prepare,
+                long_side=s.long_side,
+                tile_overlap=s.tile_overlap,
+                min_short_side=s.min_short_side,
+                mean=ex.mean,
+                std=ex.std,
+            )
             step = max(1, s.batch_size)
-            for start in range(0, len(todo), step):
-                items: list[tuple[str, list[np.ndarray]]] = []
-                for ref in todo[start : start + step]:
-                    try:
-                        img = load_image(ref.abs_path)
-                        g, tiles = build_views(
-                            img,
-                            long_side=s.long_side,
-                            tile_overlap=s.tile_overlap,
-                            min_short_side=s.min_short_side,
-                            mean=mean,
-                            std=std,
-                        )
-                        items.append((ref.sha256, [g, *tiles]))
-                    except Exception as exc:  # 読めない・壊れた画像
-                        failures[ref.sha256] = f"画像を読めない: {type(exc).__name__}: {str(exc)[:200]}"
-                        n_failed += mult[ref.sha256]
-                        report()
-                for sha, f in self._compute_chunk(ex, items, failures).items():
-                    try:
-                        self._save(sha, f)
-                    except OSError as exc:
-                        failures[sha] = f"キャッシュを書けない: {exc}"
-                        continue
-                    features[sha] = f
-                for sha, _ in items:
-                    if sha in failures:
-                        n_failed += mult[sha]
-                    elif sha in features:
-                        n_computed += mult[sha]
-                report()
+            chunks = [todo[i : i + step] for i in range(0, len(todo), step)]
+            # 前処理（読み込み・デコード・リサイズ）はスレッドで並べ、次のチャンクを GPU の推論と重ねる。
+            # 先読みは1チャンクまで（ビューは1枚で数十 MB の float32 になるため）
+            pool = ThreadPoolExecutor(self._workers, thread_name_prefix="preprocess")
+            try:
+                ahead = [(ref, pool.submit(prep, ref.abs_path)) for ref in chunks[0]]
+                for k in range(len(chunks)):
+                    current = ahead
+                    nxt = chunks[k + 1] if k + 1 < len(chunks) else []
+                    ahead = [(ref, pool.submit(prep, ref.abs_path)) for ref in nxt]
+                    items: list[tuple[str, list[np.ndarray]]] = []
+                    for ref, fut in current:  # 投入順に受け取る（件数と報告の順を直列のときと同じにする）
+                        views = fut.result()
+                        if isinstance(views, str):
+                            failures[ref.sha256] = views
+                            n_failed += mult[ref.sha256]
+                            report()
+                        else:
+                            items.append((ref.sha256, views))
+                    for sha, f in self._compute_chunk(ex, items, failures).items():
+                        try:
+                            self._save(sha, f)
+                        except OSError as exc:
+                            failures[sha] = f"キャッシュを書けない: {exc}"
+                            continue
+                        features[sha] = f
+                    for sha, _ in items:
+                        if sha in failures:
+                            n_failed += mult[sha]
+                        elif sha in features:
+                            n_computed += mult[sha]
+                    report()
+            finally:
+                # 中止（report の中の JOB_CANCELLED）でも、待ちの前処理を捨て、動いている分の終了を待つ
+                pool.shutdown(wait=True, cancel_futures=True)
         return FeatureResult(features=features, failures=failures)
 
 

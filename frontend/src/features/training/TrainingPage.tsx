@@ -11,6 +11,7 @@ import { useJob } from '../../hooks/useJob';
 import { toast, useUi } from '../../stores';
 import { ConfusionMatrix } from './Confusion';
 import { holdRate } from './holdRate';
+import { TargetTable } from './TargetTable';
 import { WarningSummary } from './WarningSummary';
 
 const PHASE: Record<string, string> = { scan: '画像の確認', extract: '特徴抽出', fit: '学習', evaluate: '評価', predict: '分類' };
@@ -179,6 +180,7 @@ function History({ selected, onSelect }: { selected: number | null; onSelect: (v
 
 function Evaluation({ version }: { version: number }) {
   const { data, error, isPending } = useModel(version);
+  const minSize = useSettings().data?.settings.classifier.min_class_size ?? 5;
   if (error) return <ErrorNote error={error} />;
   if (isPending || !data) return <Card title="評価結果"><p className="text-muted">読み込み中…</p></Card>;
   const m = data.metrics;
@@ -195,26 +197,7 @@ function Evaluation({ version }: { version: number }) {
       </dl>
 
       <h3 className="mb-1 font-bold">分類対象別の適合率・再現率</h3>
-      <table className="mb-4 w-full tnum">
-        <thead>
-          <tr className="border-b border-border text-left text-xs text-muted">
-            <th className="py-1 font-medium">分類対象</th>
-            <th className="py-1 text-right font-medium">適合率</th>
-            <th className="py-1 text-right font-medium">再現率</th>
-            <th className="py-1 text-right font-medium">枚数</th>
-          </tr>
-        </thead>
-        <tbody>
-          {m.stage1.per_target.map((r) => (
-            <tr key={r.target} className="border-b border-border last:border-0">
-              <td className="py-1">{r.target}</td>
-              <td className="py-1 text-right">{pct(r.precision, 1)}</td>
-              <td className="py-1 text-right">{pct(r.recall, 1)}</td>
-              <td className="py-1 text-right">{r.support.toLocaleString()}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      <TargetTable metrics={m} minSize={minSize} />
 
       <h3 className="mb-1 font-bold">混同行列</h3>
       <ConfusionMatrix confusion={m.stage1.confusion} />

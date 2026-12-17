@@ -382,7 +382,9 @@ export class MockDb {
     });
     const stage2 = targets.map((t) => {
       const subs = trainable.filter((p) => p.startsWith(t + '/'));
-      return { target: t, method: (subs.length >= 2 ? 'logreg' : 'none') as 'logreg' | 'none', n_classes: subs.length, accuracy: subs.length >= 2 ? 0.8 + rnd() * 0.17 : null };
+      const min = this.settings.classifier.min_class_size ?? 5;
+      const method = (subs.length < 2 ? 'none' : subs.some((p) => (this.counts.get(p) ?? 0) < min) ? 'knn' : 'logreg') as 'logreg' | 'knn' | 'none';
+      return { target: t, method, n_classes: subs.length, accuracy: subs.length >= 2 ? 0.8 + rnd() * 0.17 : null };
     });
     const maxProb: number[] = [];
     const maxSim: number[] = [];

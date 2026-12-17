@@ -52,6 +52,7 @@
 | `backend/app/ml/extractor.py` | 抽出器 Protocol `Extractor`、`DinoExtractor`（HF `AutoModel`）、`ExtractorOOM`、`ModelLoadError` | TB |
 | `backend/app/ml/features.py` | `CachedFeatureStore`、`PREPROCESS_VERSION`、`prune` コマンド | TB |
 | `backend/scripts/bench_features.py` | 1画像あたりの時間と VRAM の計測（V1・V5 用） | TB |
+| `backend/scripts/eval_configs.py`（例：`eval_configs.example.json`） | 設定の組み合わせを実データで比べる評価（V1〜V5）。交差検証の正解率・unknown_detection・保留率・抽出時間・VRAM と、`--kind` の種類別正解率を表にする。作業 `data_dir` はリポジトリの外。`--fake` で軽い抽出器（CI のテストは `tests/unit/tb/test_eval_configs.py`） | TB |
 | `backend/scripts/e2e_gpu.py` | GPU での手動の通し確認（`model_path` のモデルで抽出 → 学習 → 分類 → 保存）。作業フォルダはリポジトリの外に置く | TB・TE |
 | `backend/scripts/make_tiny_dinov3.py` | 乱数初期化の小さな DINOv3（HF 形式）をフォルダに作る。実重みなしでパス指定と抽出の経路を確かめる | TB |
 | `backend/app/ml/trainer.py` | `SklearnTrainer`、成果物 `ClassifierArtifact`・`Stage2Model`、候補生成 `rank_destinations`・`combine_rows`（予測と共有） | TC |
@@ -128,7 +129,7 @@
 |---|---|---|
 | 外部 API の形を変える | `contracts/api_models.py` → 該当 `api/*.py` → `uv run python -m app.export_openapi` → フロントの型再生成 | フロント担当と合意が必要。`tests/unit/t0` がサンプルの存在を確認する |
 | インターフェースを変える | `contracts/interfaces.py` → `fakes/` → 実装トラック → T0a 4節 | フェイクと実装を同じコミットで直す |
-| 前処理パラメータなど、特徴の署名に関わる設定を足す | `contracts/types.py` の `FeatureSignature` → `ml/features.py` の `signature()`・キャッシュ鍵 → `ml/model_store.py` の保存と `is_usable` | `tests/integration` の「設定変更で使用不可」を確認 |
+| 前処理パラメータなど、特徴の署名に関わる設定を足す | `contracts/types.py` の `FeatureSignature` → `ml/features.py` の `signature()`・キャッシュ鍵 → `ml/model_store.py` の保存と `is_usable` | `tests/integration` の「設定変更で使用不可」を確認。抽出器の出力（`DinoExtractor(output=)`）は `CachedFeatureStore(output_mode=)` 経由で署名に入る。既定（concat）は文字列を変えず、既存のキャッシュ・モデルを無効にしない。まだ設定（config.toml）・API には出していない（V2 の結果次第） |
 | 実装を差し替える | `main.build_container()`（実物）と、必要なら `build_fake_container()` | ルーターが要求ごとに組み立てるサービス（TD）と、Container の実体が同じ DB を見ること |
 | API の変更をフロントに反映する | `cd frontend && npm run gen:api` → `npm run typecheck` → `src/mocks/state.ts` のモック応答 | モックと実 API の両方で確かめる |
 | テーブルを足す | 自トラックの番号帯で `migrations/NNN_<トラック>_*.sql` を追加 | 適用済みのファイルは書き換えない |

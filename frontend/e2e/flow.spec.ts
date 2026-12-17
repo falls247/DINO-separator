@@ -85,3 +85,24 @@ test('設定：モデルのフォルダを保存でき、不正なパスは入�
   await field.fill('');
   await expect(page.getByText('未保存の変更あり')).toBeVisible();
 });
+
+test('再読み込みのあいだに終わったジョブ：完了トーストは1回、結果と失敗一覧が画面に残る', async ({ page }) => {
+  await page.goto('/training?mock_finished=1');
+
+  // 未表示の終了ジョブは起動時にトーストで知らせ、サーバー側で表示済みになる
+  await expect(page.getByText(/学習が終わっていた/)).toBeVisible();
+  await expect(page.getByText(/分類が終わっていた/)).toBeVisible();
+  await expect
+    .poll(() => page.evaluate(async () => ((await (await fetch('/api/jobs/latest?kind=train')).json()) as { seen: boolean }).seen))
+    .toBe(true);
+
+  // 学習画面：結果と失敗した画像の一覧
+  const train = page.getByTestId('last-job-train');
+  await expect(train).toContainText('完了：版 4 を使用中にした');
+  await train.getByText(/読み込みに失敗した画像/).click();
+  await expect(train.getByText(/broken_001\.png/)).toBeVisible();
+
+  // 受信箱：サーバーの再起動で中断された分類も同じ形で出る
+  await nav(page).getByRole('link', { name: '受信箱・選別' }).click();
+  await expect(page.getByTestId('last-job-classify')).toContainText('サーバーの再起動で中断された');
+});

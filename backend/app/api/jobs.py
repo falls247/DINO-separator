@@ -45,6 +45,7 @@ def job_to_response(job: JobInfo) -> JobResponse:
             "cancel_requested": job.cancel_requested,
             "error": JobError.model_validate(job.error) if job.error else None,
             "result": job.result,
+            "seen": job.seen,
             "created_at": job.created_at,
             "started_at": job.started_at,
             "finished_at": job.finished_at,
@@ -69,6 +70,24 @@ def list_active_jobs(
 ) -> list[JobResponse]:
     """実行中・待機中のジョブだけを返す（終わったジョブは返さない）。kind で絞り込める。"""
     return [job_to_response(j) for j in runner.active() if kind is None or j.kind == kind]
+
+
+@router.get("/jobs/latest", response_model=JobResponse | None)
+def read_latest_finished_job(
+    kind: JobKindName, runner: JobRunner = Depends(get_job_runner)
+) -> JobResponse | None:
+    """kind ごとの直近の終了ジョブ（成功・失敗・中止・再起動による中断）。なければ null。"""
+    job = runner.latest_finished(kind)
+    return job_to_response(job) if job is not None else None
+
+
+@router.post("/jobs/{job_id}/seen", response_model=JobResponse)
+def mark_job_seen(job_id: str, runner: JobRunner = Depends(get_job_runner)) -> JobResponse:
+    """終わったジョブの結果を表示済みにする（冪等）。実行中・待機中のジョブは変えない。"""
+    job = runner.mark_seen(job_id)
+    if job is None:
+        raise AppError("NOT_FOUND", f"job not found: {job_id}")
+    return job_to_response(job)
 
 
 @router.get("/jobs/{job_id}", response_model=JobResponse)

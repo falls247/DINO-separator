@@ -67,6 +67,8 @@ export const handlers = [
   http.post('/api/operations/:id/undo', wrap(({ params }) => db.undo(str(params.id)))),
 
   http.get('/api/jobs', wrap(() => db.activeJobs())),
+  http.get('/api/jobs/latest', wrap(({ request }) => db.latestJob(new URL(request.url).searchParams.get('kind') ?? ''))),
+  http.post('/api/jobs/:id/seen', wrap(({ params }) => db.markJobSeen(str(params.id)))),
   http.get('/api/jobs/:id', wrap(({ params }) => db.getJob(str(params.id)))),
   http.post('/api/jobs/:id/cancel', wrap(({ params }) => db.cancelJob(str(params.id)))),
   sse<{ job: string }>('/api/jobs/:id/events', ({ client, params }) => {

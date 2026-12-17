@@ -132,6 +132,24 @@ class SqliteJobRunner:
             jobs = [dataclasses.replace(j) for j in self._active.values()]
         return sorted(jobs, key=lambda j: j.created_at or _now())
 
+    def latest_finished(self, kind: str) -> JobInfo | None:
+        with self._db.connect() as conn:
+            row: Row | None = conn.execute(
+                "SELECT * FROM jobs WHERE kind=? AND state IN ('succeeded','failed')"
+                " ORDER BY finished_at DESC, created_at DESC LIMIT 1",
+                (kind,),
+            ).fetchone()
+        return self._from_row(row) if row is not None else None
+
+    def mark_seen(self, job_id: str) -> JobInfo | None:
+        with self._db.transaction() as conn:
+            conn.execute(
+                "UPDATE jobs SET seen_at=? WHERE id=? AND seen_at IS NULL"
+                " AND state IN ('succeeded','failed')",
+                (_iso(_now()), job_id),
+            )
+        return self.get(job_id)
+
     def cancel(self, job_id: str) -> JobInfo | None:
         with self._lock:
             job = self._active.get(job_id)
@@ -261,8 +279,10 @@ class SqliteJobRunner:
     def _load(self, job_id: str) -> JobInfo | None:
         with self._db.connect() as conn:
             row: Row | None = conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
-        if row is None:
-            return None
+        return self._from_row(row) if row is not None else None
+
+    @staticmethod
+    def _from_row(row: Row) -> JobInfo:
         return JobInfo(
             id=row["id"],
             kind=row["kind"],
@@ -276,6 +296,7 @@ class SqliteJobRunner:
                 else None
             ),
             result=json.loads(row["result_json"]) if row["result_json"] else None,
+            seen=row["seen_at"] is not None,
             created_at=_parse(row["created_at"]),
             started_at=_parse(row["started_at"]),
             finished_at=_parse(row["finished_at"]),

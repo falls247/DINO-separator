@@ -148,3 +148,41 @@ def test_cancel_running_and_queued(db: Database) -> None:
     assert runner.cancel(running).state == "failed"  # type: ignore[union-attr]  終わったジョブはそのまま
     assert runner.cancel("job_missing") is None
     assert runner.submit("train", lambda p: {}) != running
+
+
+def test_latest_finished_and_mark_seen(db: Database) -> None:
+    """kind ごとの直近の終了ジョブを返し、表示済みの印は DB に残る。中断・中止も含む。"""
+    runner = SqliteJobRunner(db)
+    assert runner.latest_finished("train") is None
+    first = wait(runner, runner.submit("train", lambda _: {"n": 1}))
+    second = wait(runner, runner.submit("train", lambda _: {"n": 2, "failures": [{"path": "a", "reason": "x"}]}))
+    other = wait(runner, runner.submit("classify", lambda _: {"n": 3}))
+    latest = runner.latest_finished("train")
+    assert latest is not None and latest.id == second.id and not latest.seen
+    assert latest.result is not None and latest.result["failures"]
+    assert runner.mark_seen(second.id).seen  # type: ignore[union-attr]
+    again = SqliteJobRunner(db).latest_finished("train")  # 再起動後も表示済み
+    assert again is not None and again.id == second.id and again.seen
+    other_latest = runner.latest_finished("classify")
+    assert other_latest is not None and other_latest.id == other.id and not other_latest.seen
+    assert first.id != second.id and runner.mark_seen("none") is None
+    runner.close()
+
+
+def test_mark_seen_ignores_active_and_interrupted_is_unseen(db: Database) -> None:
+    runner = SqliteJobRunner(db)
+    gate = threading.Event()
+    jid = runner.submit("train", lambda _: gate.wait(5) and None)
+    runner.mark_seen(jid)  # 実行中は印を付けない
+    gate.set()
+    done = wait(runner, jid)
+    assert not done.seen and not runner.get(jid).seen  # type: ignore[union-attr]
+    runner.close()
+    with db.transaction() as conn:
+        conn.execute(
+            "INSERT INTO jobs(id, kind, state, created_at) VALUES('stuck','classify','running','2026-01-01T00:00:00+00:00')"
+        )
+    restarted = SqliteJobRunner(db)
+    job = restarted.latest_finished("classify")
+    assert job is not None and job.id == "stuck" and not job.seen
+    assert job.error is not None and job.error["message"] == "interrupted by server restart"

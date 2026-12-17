@@ -78,7 +78,8 @@
 | `frontend/src/components/jobProgress.ts`、`ProgressFacts.tsx` | 進捗の内訳（件数・バイト数・速度・残り時間）の表示文と表示。学習画面と受信箱の分類で共用 | frontend |
 | `frontend/src/components/FolderPicker.tsx`、`folderTree.ts` | 保存先のフォルダ選択（受信箱の F）。折りたたみのツリーで、最初は最上位と第1候補の祖先だけを開く。検索中は該当するフォルダを平らに出す。表示順の計算は `folderTree.ts` | frontend |
 | `frontend/src/components/CancelJobButton.tsx` | ジョブの中止ボタン（学習画面・受信箱の分類）と、中止で終わったかの判定 `isCancelled` | frontend |
-| `frontend/src/hooks/useResumeJobs.ts` | 起動時に `GET /api/jobs` で実行中のジョブ ID を取り直す（`Shell` で呼ぶ。再読み込み・別タブで進捗へ戻るため） | frontend |
+| `frontend/src/hooks/useResumeJobs.ts` | 起動時に `GET /api/jobs` で実行中のジョブ ID を取り直し、`GET /api/jobs/latest` の未表示の終了ジョブを完了トーストで1回知らせて `POST /api/jobs/{id}/seen` で表示済みにする（`Shell` で呼ぶ） | frontend |
+| `frontend/src/components/LastJobResult.tsx` | 終わったジョブの結果欄（終了時刻、成功／失敗／中止／再起動で中断、失敗画像の一覧）。学習画面と受信箱が使う | frontend |
 | `frontend/src/mocks/` | `state.ts`（モックの状態とロジック。MSW に依存しない）、`handlers.ts`（MSW の薄い層） | frontend |
 | `frontend/e2e/` | Playwright（モック使用）の通しテスト | frontend |
 | `frontend/e2e-real/`、`playwright.real.config.ts`、`scripts/e2e-real.mjs`、`scripts/make-test-data.mjs` | 実バックエンドでの E2E（テストデータ生成、バックエンドと Vite の起動・停止、再起動後の永続化と静的配信の確認） | frontend |
@@ -204,7 +205,7 @@
 - フォルダ作成は親が無ければ NOT_FOUND（上位を作らない）
 - 走査は2種類。軽い走査（`scan()`。ツリー・`summary`）はフォルダを `WALK_WORKERS` 本で並列に列挙するだけで、ファイルを開かず stat もしない（9P 越しの E: で 9.6 万枚が stat ありで 98 秒、なしで 15 秒、8 並列で 4 秒）。sha256 は images テーブルの値をパスで引く。重い走査（`scan(hash_missing=True)`。`training_samples` だけ）は stat して未計算・変更済みの画像のハッシュを計算する（初回は大きなライブラリで数十分）。重い走査は除外フォルダと正解ルート内の該当なし保存先に入らない（`_walk(skip=...)`。ファイルを読まない）。軽い走査は除外フォルダも列挙する（ツリーで除外を外せるように）。HTTP 要求の中で重い走査を呼ばない
 - 特徴抽出の進捗の done は、キャッシュ済みの画像のぶんだけ最初に一気に進む（仕様）。残り時間は内訳の todo（計算が必要な枚数）と直近の速度から出すので、キャッシュ済みは入らない
-- フロントのジョブ ID は Zustand（メモリ）にだけ持つ。再読み込み後は `useResumeJobs` が `GET /api/jobs` から取り直す。終わったジョブは返らないので、再読み込みのあいだに終わった学習の完了トーストは出ない
+- フロントのジョブ ID は Zustand（メモリ）にだけ持つ。再読み込み後は `useResumeJobs` が `GET /api/jobs` から取り直す。終わったジョブは `GET /api/jobs/latest?kind=` で取り、表示済みかどうかは `jobs.seen_at`（サーバー側。localStorage には持たない）で判定する。`useJob` が画面で終了を見たときも `seen` を付けるので、同じトーストが再読み込みで二度出ない。サーバー再起動による中断（`interrupted by server restart`）も `failed` の終了ジョブとして同じ場所に出る。モックは `?mock_finished=1` で未表示の終了ジョブを持って起動する
 - 中止以外の終わり方（成功・失敗）ではモデルを GPU に残す（次の分類を速くするため）。VRAM を返すのは中止したときと、モデル識別子が変わったときだけ
 - 進捗の報告から `AppError(JOB_CANCELLED)` が送出される。`on_progress` の呼び出しを広い `except Exception` で囲まない（中止が握りつぶされる）。後始末が要る場所は送出の前に書き込む（`_hash_scan` は報告で例外が出たら計算済みのハッシュを書いてから送出し直す）
 - `ProgressFn` の引数は位置専用の Protocol。ラッパーを書くときは4番目の `detail` を受けて渡す（3引数の関数を渡すと、内訳を送る側で TypeError になる。mypy は app だけを見るので、テストのラムダは `lambda *a:` などにする）

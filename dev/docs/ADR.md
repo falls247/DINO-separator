@@ -243,7 +243,7 @@
 | 分類 | `POST /api/classify` | 分類ジョブ開始（未分類すべて、または ID 指定） |
 | 選別 | `POST /api/items/actions` | 保存・該当なしフォルダへ保存・保留・保留解除の一括実行 |
 | 選別 | `GET /api/operations`、`POST /api/operations/{id}/undo` | 操作履歴と取り消し |
-| ジョブ | `GET /api/jobs`、`GET /api/jobs/{id}`、`POST /api/jobs/{id}/cancel`、`GET /api/jobs/{id}/events` | 実行中のジョブの一覧、状態取得、中止、SSE による進捗 |
+| ジョブ | `GET /api/jobs`、`GET /api/jobs/latest?kind=`、`GET /api/jobs/{id}`、`POST /api/jobs/{id}/cancel`、`POST /api/jobs/{id}/seen`、`GET /api/jobs/{id}/events` | 実行中のジョブの一覧、kind ごとの直近の終了ジョブ、状態取得、中止、表示済みの記録、SSE による進捗 |
 | 画像 | `GET /api/images/{id}/thumb`、`GET /api/images/{id}/full` | サムネイル、原寸 |
 
 ### 主要データ構造

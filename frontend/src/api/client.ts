@@ -121,6 +121,10 @@ export const api = {
   getJob: (id: string) => request<Job>('GET', `/api/jobs/${encodeURIComponent(id)}`),
   /** 実行中・待機中のジョブ（終わったジョブは返さない）。再読み込み後に進捗へ戻るために使う。 */
   listActiveJobs: () => request<Job[]>('GET', '/api/jobs'),
+  /** kind ごとの直近の終了ジョブ（成功・失敗・中止・再起動による中断）。なければ null。 */
+  getLatestJob: (kind: 'train' | 'classify') => request<Job | null>('GET', `/api/jobs/latest${qs({ kind })}`),
+  /** 終わったジョブの結果を表示済みにする（サーバー側に持つ。次回の起動時トーストを出さない）。 */
+  markJobSeen: (id: string) => request<Job>('POST', `/api/jobs/${encodeURIComponent(id)}/seen`),
   /** 中止を求める。実行中のジョブは次の区切りで止まる（応答の時点では running のことがある）。 */
   cancelJob: (id: string) => request<Job>('POST', `/api/jobs/${encodeURIComponent(id)}/cancel`),
 };

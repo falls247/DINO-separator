@@ -179,6 +179,7 @@
 - PUT で存在しないフォルダを拒否するのは、値が変わった項目だけ（`_path_warnings(body, only=changed)`）。変わっていない項目の不在は warnings で返す（初回起動で既定の正解ルート・temp がなくても、他の項目を保存できるように）
 - INVALID_SETTINGS の message と warnings は、要素ごとに `[section.key]` を先頭に付け、`; ` で区切る。フロントの `features/settings/issues.ts` の `parseIssues` がこれを分解し、該当する欄の下に出す。形式を変えると欄の下に出なくなる
 - 学習の警告（`TrainWarning`）は画面で種類・フォルダごとに集約する（`features/training/WarningSummary.tsx`）。学習器（`ml/trainer.py` の `_prepare`）の英語メッセージは `describe` の正規表現で日本語に置き換えるため、文言を変えたら両方を直す（合わないと英語のまま出る）
+- 評価結果の分類対象表は `features/training/TargetTable.tsx`。`targetRows.ts` が `stage1.per_target` に `stage2`・`class_counts` を結合する。古い版の `meta.json` には両方無いことがあるので null 前提で扱う。少数印の `min_class_size` は現在の設定値で、学習時の値ではない
 - テストで `ConfigSettings` を使うときは `check_interval=0` にする（既定は stat を 1 秒間隔に間引くため、直後の手編集が見えない）
 - `LocalPathGuard` は Linux 上でも Windows 形式（`C:\`、`\\server`、バックスラッシュ）と `..` を含む成分を拒否し、resolve 後に root 配下かを確かめる。`FakePathGuard` はフォルダ名を strip して返すが、実物は前後の空白を INVALID_NAME で拒否する
 - 静的配信は `frontend/dist/index.html` があるときだけ有効。`/api/*` の未知のパスは JSON の NOT_FOUND を返す

@@ -1,0 +1,350 @@
+"""設定の組み合わせを実データで比べる評価スクリプト（V1〜V5、手動）。
+
+使い方：
+  uv run python scripts/eval_configs.py LIBRARY_ROOT --configs configs.json --work-dir DIR \\
+      [--kind 複数コマ=PATH ...] [--format md|csv] [--output FILE] [--fake]
+
+- LIBRARY_ROOT：正解フォルダ（直下のフォルダ名が分類対象、その下は振り分け先）。読むだけで書かない。
+- --configs：設定の一覧（JSON の配列）。例は scripts/eval_configs.example.json。
+  各要素のキー：name（必須）、long_side、tile_overlap、min_short_side、batch_size、model_id、model_path、
+  output（cls / patch_mean / concat）、train_with_tiles、global_weight、second_stage、min_class_size、tau1、tau2。
+- --work-dir：作業用の data_dir（特徴キャッシュ・DB）。リポジトリと LIBRARY_ROOT の外に置く（本番の data_dir は使わない）。
+  特徴キャッシュは設定間・実行間で再利用する。同じ設定の再実行では抽出しない（抽出枚数が 0 になる）。
+- --kind：種類別の評価用フォルダ（名前=パス、複数可。LIBRARY_ROOT と同じ構成）。正解フォルダで学習した分類器で
+  分類し、種類ごとの1位の正解率（分類対象の単位）を出す。正解フォルダと同一内容の画像は除く。
+- --fake：軽い色特徴の抽出器を使う（GPU・重み不要。CI とスクリプトの動作確認用）。
+
+出力の列：
+  accuracy / top3 は交差検証、unknown_rate は metrics.unknown_detection（分類対象抜き検証の mean_rate）、
+  hold_rate は交差検証の保留率（max_prob < τ1 または max_sim < τ2 の割合。スコアは最大 2,000 件の標本）、
+  sec_per_img は抽出した画像の 1 枚あたりの時間（全部キャッシュなら、前に計測した値を引き継ぐ）、
+  extracted はこの実行で抽出した枚数、vram_mb はこの実行のピーク VRAM（抽出しなければ空）。
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import hashlib
+import io
+import json
+import sys
+import time
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from app.contracts.errors import AppError
+from app.contracts.types import ImageFeatures, ImageRef, ProgressDetail, TrainingSample
+from app.fakes.settings import FakeSettings
+from app.ml.extractor import DEFAULT_OUTPUT, OUTPUT_MODES, DinoExtractor, Extractor
+from app.ml.features import CachedFeatureStore
+from app.ml.predictor import SklearnPredictor
+from app.ml.trainer import SklearnTrainer
+from app.store.db import Database
+
+EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"}
+REPO_ROOT = Path(__file__).resolve().parents[2]
+# 設定の JSON で上書きできる FakeSettings の属性
+SETTING_KEYS = {
+    "long_side",
+    "tile_overlap",
+    "min_short_side",
+    "batch_size",
+    "model_id",
+    "model_path",
+    "train_with_tiles",
+    "global_weight",
+    "second_stage",
+    "min_class_size",
+    "tau1",
+    "tau2",
+}
+TIMINGS_FILE = "eval_timings.json"
+HASHES_FILE = "eval_hashes.json"
+
+
+@dataclass
+class Row:
+    name: str
+    error: str | None = None
+    accuracy: float | None = None
+    top3: float | None = None
+    unknown_rate: float | None = None
+    hold_rate: float | None = None
+    sec_per_img: float | None = None
+    extracted: int = 0
+    vram_mb: float | None = None
+    kinds: dict[str, float | None] = field(default_factory=dict)
+
+
+def _is_inside(path: Path, root: Path) -> bool:
+    p, r = path.resolve(), root.resolve()
+    return p == r or p.is_relative_to(r) or r.is_relative_to(p)
+
+
+def check_work_dir(work: Path, library: Path, kinds: Sequence[Path]) -> None:
+    """作業用 data_dir がリポジトリ・正解フォルダ・評価用フォルダと重ならないことを確かめる。"""
+    for other, label in [(REPO_ROOT, "リポジトリ"), (library, "正解フォルダ"), *[(k, "評価用フォルダ") for k in kinds]]:
+        if _is_inside(work, other):
+            raise SystemExit(f"--work-dir は{label}（{other}）と重ならない場所に置く: {work}")
+
+
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+class Hasher:
+    """パス・サイズ・更新時刻をキーにした sha256 のキャッシュ（作業フォルダに保存）。"""
+
+    def __init__(self, work: Path) -> None:
+        self._file = work / HASHES_FILE
+        self._cache: dict[str, str] = json.loads(self._file.read_text("utf-8")) if self._file.is_file() else {}
+
+    def sha(self, path: Path) -> str:
+        st = path.stat()
+        key = f"{path}|{st.st_size}|{st.st_mtime_ns}"
+        if key not in self._cache:
+            self._cache[key] = _sha256(path)
+        return self._cache[key]
+
+    def save(self) -> None:
+        self._file.write_text(json.dumps(self._cache), "utf-8")
+
+
+def collect_samples(root: Path, hasher: Hasher) -> list[TrainingSample]:
+    """root 直下のフォルダ＝分類対象、画像のあるフォルダ＝振り分け先。root 直下の画像は対象外。"""
+    out: list[TrainingSample] = []
+    for p in sorted(root.rglob("*")):
+        if not p.is_file() or p.suffix.lower() not in EXTS:
+            continue
+        rel = p.relative_to(root)
+        if len(rel.parts) < 2 or any(part.startswith(".") for part in rel.parts):
+            continue
+        try:
+            sha = hasher.sha(p)
+        except OSError:
+            continue
+        out.append(TrainingSample(ImageRef(sha, p), rel.parts[0], rel.parent.as_posix()))
+    return out
+
+
+def load_configs(path: Path) -> list[dict[str, Any]]:
+    raw = json.loads(path.read_text("utf-8"))
+    if not isinstance(raw, list) or not raw:
+        raise SystemExit("--configs は設定の JSON 配列（1 件以上）")
+    names: set[str] = set()
+    for c in raw:
+        if not isinstance(c, dict) or not c.get("name"):
+            raise SystemExit(f"設定に name がない: {c}")
+        if c["name"] in names:
+            raise SystemExit(f"設定名が重複: {c['name']}")
+        names.add(c["name"])
+        unknown = set(c) - SETTING_KEYS - {"name", "output"}
+        if unknown:
+            raise SystemExit(f"設定 {c['name']} に未知のキー: {sorted(unknown)}")
+        if c.get("output", DEFAULT_OUTPUT) not in OUTPUT_MODES:
+            raise SystemExit(f"設定 {c['name']} の output は {OUTPUT_MODES} のいずれか")
+    return raw
+
+
+class Evaluator:
+    def __init__(self, work: Path, fake: bool) -> None:
+        self.work = work
+        self.fake = fake
+        work.mkdir(parents=True, exist_ok=True)
+        self.db = Database(work / "data" / "dino.sqlite3")
+        self.db.migrate()
+        self.hasher = Hasher(work)
+        tf = work / TIMINGS_FILE
+        self.timings: dict[str, float] = json.loads(tf.read_text("utf-8")) if tf.is_file() else {}
+        self._extractors: dict[tuple[str, str, str], Extractor] = {}
+
+    # 抽出器はモデル・出力ごとに1つ作って設定間で共有する（重みの読み直しを避ける）
+    def _extractor(self, model_id: str, model_path: Path | None, output: str) -> Extractor:
+        key = (model_id, str(model_path), output)
+        if key not in self._extractors:
+            if self.fake:
+                from app.pipeline.fake_extractor import ColorExtractor
+
+                self._extractors[key] = ColorExtractor()
+            else:
+                self._extractors[key] = DinoExtractor(model_id, model_path, output=output)
+        return self._extractors[key]
+
+    def close(self) -> None:
+        for ex in self._extractors.values():
+            ex.close()
+        self.hasher.save()
+        (self.work / TIMINGS_FILE).write_text(json.dumps(self.timings, indent=1), "utf-8")
+
+    def _settings(self, cfg: dict[str, Any]) -> FakeSettings:
+        s = FakeSettings(self.work)
+        s.data_dir = self.work / "data"
+        for k in SETTING_KEYS & set(cfg):
+            v = cfg[k]
+            setattr(s, k, Path(v) if k == "model_path" and v else v)
+        if self.fake:
+            from app.pipeline.fake_extractor import FAKE_MODEL_ID
+
+            s.model_id, s.model_path = FAKE_MODEL_ID, None  # 実モデルのキャッシュと混ぜない
+        return s
+
+    def _extract(
+        self, store: CachedFeatureStore, samples: Sequence[TrainingSample]
+    ) -> tuple[dict[str, ImageFeatures], int, float]:
+        """(特徴, 抽出した枚数, 抽出にかかった秒) を返す。"""
+        last: list[ProgressDetail | None] = [None]
+
+        def on_progress(done: int, total: int, phase: str, detail: ProgressDetail | None = None, /) -> None:
+            last[0] = detail
+
+        refs = [s.ref for s in samples]
+        t0 = time.perf_counter()
+        res = store.get_or_compute(refs, on_progress)
+        dt = time.perf_counter() - t0
+        n = last[0].computed if last[0] is not None else 0
+        return res.features, n, dt
+
+    def run(
+        self,
+        cfg: dict[str, Any],
+        samples: Sequence[TrainingSample],
+        kinds: dict[str, list[TrainingSample]],
+    ) -> Row:
+        row = Row(cfg["name"])
+        s = self._settings(cfg)
+        output = cfg.get("output", DEFAULT_OUTPUT)
+        ex = self._extractor(s.model_id, s.model_path, output)
+        store = CachedFeatureStore(s, self.db, extractor=ex, output_mode=output)
+        try:
+            torch = _torch()
+            if torch is not None:
+                torch.cuda.reset_peak_memory_stats()
+            feats, n, dt = self._extract(store, samples)
+            for ks in kinds.values():
+                f, n2, dt2 = self._extract(store, ks)
+                feats.update(f)
+                n, dt = n + n2, dt + dt2
+            row.extracted = n
+            tkey = f"{store.signature()}"
+            if n:
+                self.timings[tkey] = dt / n
+                if torch is not None:
+                    row.vram_mb = torch.cuda.max_memory_allocated() / 2**20
+            row.sec_per_img = self.timings.get(tkey)
+
+            bundle = SklearnTrainer(s).fit(samples, feats, store.signature())
+            m = bundle.metrics
+            row.accuracy, row.top3 = m["accuracy"], m["top3_accuracy"]
+            row.unknown_rate = m["unknown_detection"]["mean_rate"]
+            tau1 = s.tau1 if s.tau1 is not None else bundle.thresholds["tau1"]
+            tau2 = s.tau2 if s.tau2 is not None else bundle.thresholds["tau2"]
+            p = np.asarray(m["cv_scores"]["max_prob"])
+            sim = np.asarray(m["cv_scores"]["max_sim"])
+            row.hold_rate = float(np.mean((p < tau1) | (sim < tau2))) if len(p) else None
+
+            train_shas = {x.ref.sha256 for x in samples}
+            predictor = SklearnPredictor(s)
+            for kname, ks in kinds.items():
+                hits = total = 0
+                for x in ks:
+                    f1 = feats.get(x.ref.sha256)
+                    if f1 is None or x.ref.sha256 in train_shas:
+                        continue
+                    pred = predictor.predict(f1, bundle, 1)
+                    total += 1
+                    hits += int(bool(pred.candidates) and pred.candidates[0].target == x.target)
+                row.kinds[kname] = hits / total if total else None
+        except AppError as exc:
+            row.error = f"{exc.code}: {exc}"
+        except Exception as exc:  # 1 設定の失敗（重みの取得など）で全体を止めない
+            row.error = f"{type(exc).__name__}: {str(exc)[:200]}"
+        finally:
+            store.release()
+        return row
+
+
+def _torch() -> Any:
+    try:
+        import torch
+    except ImportError:
+        return None
+    return torch if torch.cuda.is_available() else None
+
+
+def render(rows: Sequence[Row], kind_names: Sequence[str], fmt: str) -> str:
+    head = ["config", "accuracy", "top3", "unknown_rate", "hold_rate", "sec_per_img", "extracted", "vram_mb"]
+    head += [f"kind:{k}" for k in kind_names] + ["error"]
+
+    def f(v: float | None, nd: int = 3) -> str:
+        return "" if v is None else f"{v:.{nd}f}"
+
+    table = [
+        [r.name, f(r.accuracy), f(r.top3), f(r.unknown_rate), f(r.hold_rate), f(r.sec_per_img), str(r.extracted), f(r.vram_mb, 0)]
+        + [f(r.kinds.get(k)) for k in kind_names]
+        + [r.error or ""]
+        for r in rows
+    ]
+    if fmt == "csv":
+        buf = io.StringIO()
+        w = csv.writer(buf, lineterminator="\n")
+        w.writerow(head)
+        w.writerows(table)
+        return buf.getvalue()
+    lines = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
+    lines += ["| " + " | ".join(c.replace("|", "/") for c in r) + " |" for r in table]
+    return "\n".join(lines) + "\n"
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("library_root", type=Path)
+    ap.add_argument("--configs", type=Path, required=True)
+    ap.add_argument("--work-dir", type=Path, required=True)
+    ap.add_argument("--kind", action="append", default=[], metavar="NAME=PATH")
+    ap.add_argument("--format", choices=["md", "csv"], default="md")
+    ap.add_argument("--output", type=Path)
+    ap.add_argument("--fake", action="store_true")
+    a = ap.parse_args(argv)
+
+    kind_paths: dict[str, Path] = {}
+    for k in a.kind:
+        name, sep, path = k.partition("=")
+        if not sep or not name or not path:
+            raise SystemExit(f"--kind は NAME=PATH の形: {k}")
+        kind_paths[name] = Path(path)
+    if not a.library_root.is_dir():
+        raise SystemExit(f"正解フォルダがない: {a.library_root}")
+    check_work_dir(a.work_dir, a.library_root, list(kind_paths.values()))
+    configs = load_configs(a.configs)
+
+    ev = Evaluator(a.work_dir, a.fake)
+    try:
+        samples = collect_samples(a.library_root, ev.hasher)
+        kinds = {n: collect_samples(p, ev.hasher) for n, p in kind_paths.items()}
+        if not samples:
+            raise SystemExit("正解フォルダに画像がない")
+        print(f"samples={len(samples)} kinds={ {n: len(v) for n, v in kinds.items()} }", file=sys.stderr)
+        rows = []
+        for cfg in configs:
+            print(f"running {cfg['name']} ...", file=sys.stderr)
+            rows.append(ev.run(cfg, samples, kinds))
+    finally:
+        ev.close()
+    text = render(rows, list(kinds), a.format)
+    if a.output:
+        a.output.write_text(text, "utf-8-sig" if a.format == "csv" else "utf-8")
+    print(text, end="")
+    return 1 if all(r.error for r in rows) else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

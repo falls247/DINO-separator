@@ -1,0 +1,9 @@
+[
+  {"name": "base"},
+  {"name": "V1-long512", "long_side": 512},
+  {"name": "V1-long1024", "long_side": 1024},
+  {"name": "V2-cls", "output": "cls"},
+  {"name": "V2-patch", "output": "patch_mean"},
+  {"name": "V3-tiles", "train_with_tiles": true},
+  {"name": "V5-vitb", "model_id": "facebook/dinov3-vitb16-pretrain-lvd1689m"}
+]

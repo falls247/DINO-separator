@@ -10,6 +10,7 @@ export type LibraryTree = S['LibraryTreeResponse'];
 export type InboxItem = S['InboxItem'];
 export type InboxList = S['InboxListResponse'];
 export type Candidate = S['CandidateOut'];
+export type PredictionDetail = S['PredictionDetailOut'];
 export type ItemAction = S['ItemAction'];
 export type ItemActionResult = S['ItemActionResult'];
 export type UploadResult = S['UploadResult'];

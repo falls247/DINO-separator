@@ -227,3 +227,43 @@ def test_models_api(store_env) -> None:  # type: ignore[no-untyped-def]
     assert r.status_code == 200 and r.json()["active"] is True and calls == [1]
     sig[0] = FeatureSignature("x", 1)
     assert c.post("/api/models/1/activate").status_code == 409
+
+
+def test_candidate_breakdown_and_neighbors(settings: FakeSettings, data) -> None:  # type: ignore[no-untyped-def]
+    import joblib
+
+    samples, feats, fs = data
+    bundle = SklearnTrainer(settings).fit(samples, feats, SIG)
+    pred = SklearnPredictor(settings)
+    p = pred.predict(fresh(fs, "A/x"), bundle, 5)
+    for c in p.candidates:  # score = 第1段 × 第2段（第2段なしは第1段のみ）
+        assert c.score1 is not None and c.stage2_method in ("logreg", "knn", "none")
+        assert c.score == pytest.approx(c.score1 * (c.score2 if c.score2 is not None else 1.0))
+    assert {c.stage2_method for c in p.candidates if c.target == "A"} == {"logreg"}
+    d = p.detail
+    assert d is not None and d.tau1 == bundle.thresholds["tau1"]
+    assert d.max_prob == pytest.approx(max(c.score1 for c in p.candidates if c.score1))
+    # 似ている学習画像：最大 5 枚、類似度の降順、sha と振り分け先が学習データと一致
+    by_sha = {s.ref.sha256: s.dest_path for s in samples}
+    assert len(d.neighbors) == 5
+    sims = [n.similarity for n in d.neighbors]
+    assert sims == sorted(sims, reverse=True) and sims[0] == pytest.approx(d.max_sim, abs=1e-3)
+    assert all(by_sha[n.sha256] == n.dest for n in d.neighbors)
+    # 行の対応がない古い版（ref_sha なし）でも分類でき、似ている学習画像だけ空になる
+    art = joblib.load(bundle.artifact_dir / "model.joblib")
+    del art.__dict__["ref_sha"], art.__dict__["ref_dest"]
+    joblib.dump(art, bundle.artifact_dir / "model.joblib")
+    old = SklearnPredictor(settings).predict(fresh(fs, "A/x"), bundle, 5)
+    assert old.detail is not None and old.detail.neighbors == []
+    assert [c.path for c in old.candidates] == [c.path for c in p.candidates]
+
+
+def test_detail_mixed_tile_targets(settings: FakeSettings, data) -> None:  # type: ignore[no-untyped-def]
+    samples, feats, fs = data
+    bundle = SklearnTrainer(settings).fit(samples, feats, SIG)
+    a, b = fresh(fs, "A"), fresh(fs, "B")
+    g = a.global_vec + b.global_vec
+    mixed = ImageFeatures(g / np.linalg.norm(g), np.stack([a.global_vec, b.global_vec]))
+    p = SklearnPredictor(settings).predict(mixed, bundle, 3)
+    assert "mixed" in p.flags and p.detail is not None
+    assert [t for t, _ in p.detail.tile_targets] == ["A", "B"]

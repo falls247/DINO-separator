@@ -169,6 +169,7 @@
 - ルーターは `APIRouter(prefix="/api", generate_unique_id_function=unique_id)` で作る。operationId が関数名になり、フロントの生成型名に使われるため、関数名を変えるとフロントが壊れる
 - torch と transformers は依存グループ `ml`。関数の中で遅延 import し、GPU のない CI（`uv sync --no-group ml`）でも単体テストが通るようにする
 - `docs/samples/` は手書きではなく `collect_samples()` が実際の応答から作る。API を変えたら再生成する
+- 分類結果の内訳（`Candidate.score1/score2/stage2_method`、`Prediction.detail`）は `rank_destinations` と `SklearnPredictor.predict` が返し、`predictions.detail` 列（510 番）と候補 JSON に保存する。追加項目は既定 None で、古い行・古い `model.joblib` を読める。`ClassifierArtifact.ref_sha/ref_dest`（ref の行→画像・振り分け先）がない古い版では「似ている学習画像」が空になる。学習画像のサムネイルは `GET /api/library/images/{sha256}/thumb`（images テーブルで引く）
 - `FakePredictionStore` は Reader と Writer を兼ねる。同じ実体を Container の両方に入れる
 - `PUT /api/settings` の本文は `SettingsBody`（`settings` で包まない）。応答は `{settings, config_path, warnings, requires_reextract}`
 

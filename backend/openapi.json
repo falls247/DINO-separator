@@ -2138,6 +2138,96 @@
         }
       }
     },
+    "/api/library/images/{sha256}/thumb": {
+      "get": {
+        "tags": [
+          "images"
+        ],
+        "summary": "Read Library Thumbnail",
+        "description": "学習画像（正解ルート配下）のサムネイル。分類結果の「似ている学習画像」に使う。",
+        "operationId": "read_library_thumbnail",
+        "parameters": [
+          {
+            "name": "sha256",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Sha256"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "画像",
+            "content": {
+              "image/webp": {},
+              "image/*": {}
+            }
+          },
+          "400": {
+            "description": "入力が不正、またはパスが範囲外",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "対象が存在しない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "状態が合わない（MODEL_NOT_READY、UNKNOWN_DEST_NOT_SET、UNDO_NOT_POSSIBLE）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "ファイルが大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "入力検証エラー（VALIDATION_ERROR）、学習データ不足（NOT_ENOUGH_DATA）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "想定外のエラー",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/train": {
       "post": {
         "tags": [
@@ -2425,6 +2515,44 @@
           "score": {
             "type": "number",
             "title": "Score"
+          },
+          "score1": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score1"
+          },
+          "score2": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score2"
+          },
+          "stage2_method": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "logreg",
+                  "knn",
+                  "none"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stage2 Method"
           }
         },
         "type": "object",
@@ -2834,6 +2962,16 @@
             },
             "type": "array",
             "title": "Candidates"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PredictionDetailOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "model_version": {
             "anyOf": [
@@ -3546,6 +3684,30 @@
         ],
         "title": "ModelSummary"
       },
+      "NeighborOut": {
+        "properties": {
+          "sha256": {
+            "type": "string",
+            "title": "Sha256"
+          },
+          "dest": {
+            "type": "string",
+            "title": "Dest"
+          },
+          "similarity": {
+            "type": "number",
+            "title": "Similarity"
+          }
+        },
+        "type": "object",
+        "required": [
+          "sha256",
+          "dest",
+          "similarity"
+        ],
+        "title": "NeighborOut",
+        "description": "分類した画像に似ている学習画像。サムネイルは GET /api/library/images/{sha256}/thumb。"
+      },
       "Operation": {
         "properties": {
           "id": {
@@ -3702,6 +3864,49 @@
           "support"
         ],
         "title": "PerTargetStat"
+      },
+      "PredictionDetailOut": {
+        "properties": {
+          "max_prob": {
+            "type": "number",
+            "title": "Max Prob"
+          },
+          "max_sim": {
+            "type": "number",
+            "title": "Max Sim"
+          },
+          "tau1": {
+            "type": "number",
+            "title": "Tau1"
+          },
+          "tau2": {
+            "type": "number",
+            "title": "Tau2"
+          },
+          "tile_targets": {
+            "items": {
+              "$ref": "#/components/schemas/TileTargetOut"
+            },
+            "type": "array",
+            "title": "Tile Targets"
+          },
+          "neighbors": {
+            "items": {
+              "$ref": "#/components/schemas/NeighborOut"
+            },
+            "type": "array",
+            "title": "Neighbors"
+          }
+        },
+        "type": "object",
+        "required": [
+          "max_prob",
+          "max_sim",
+          "tau1",
+          "tau2"
+        ],
+        "title": "PredictionDetailOut",
+        "description": "候補の判定根拠。「該当なし」は max_prob < tau1 または max_sim < tau2、\n「混在」は tile_targets（タイルごとの第1候補）で示す。neighbors は類似度の降順。"
       },
       "RescanResponse": {
         "properties": {
@@ -3863,6 +4068,24 @@
           "tau2"
         ],
         "title": "Thresholds"
+      },
+      "TileTargetOut": {
+        "properties": {
+          "target": {
+            "type": "string",
+            "title": "Target"
+          },
+          "prob": {
+            "type": "number",
+            "title": "Prob"
+          }
+        },
+        "type": "object",
+        "required": [
+          "target",
+          "prob"
+        ],
+        "title": "TileTargetOut"
       },
       "TrainMetrics": {
         "properties": {

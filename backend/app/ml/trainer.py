@@ -94,6 +94,9 @@ class ClassifierArtifact:
     second_stage: bool
     train_with_tiles: bool
     c_value: float
+    # ref の各行の画像（sha256）。古い版にはなく、None なら「似ている学習画像」を出さない
+    ref_sha: list[str] | None = None
+    ref_dest: list[str] | None = None  # ref の各行の振り分け先（相対パス）
 
     def ref32(self) -> np.ndarray:
         return self.ref.astype(np.float32)
@@ -132,15 +135,23 @@ def rank_destinations(
         score1 = float(p1[ti])
         model = stage2.get(t)
         if not second_stage or model is None:
-            cands.append(Candidate(t, t, score1))
+            cands.append(Candidate(t, t, score1, score1, None, "none"))
         elif len(model.dests) == 1:
-            cands.append(Candidate(model.dests[0], t, score1))
+            cands.append(Candidate(model.dests[0], t, score1, score1, 1.0, "none"))
         else:
             p2 = combine_rows(model.proba(rows, ref), global_weight)
             for di, dest in enumerate(model.dests):
-                cands.append(Candidate(dest, t, score1 * float(p2[di])))
+                s2 = float(p2[di])
+                cands.append(Candidate(dest, t, score1 * s2, score1, s2, model.method))
     cands.sort(key=lambda c: (-c.score, c.path))
-    return [Candidate(c.path, c.target, float(min(max(c.score, 0.0), 1.0))) for c in cands[:top_k]]
+    return [
+        Candidate(c.path, c.target, _clip01(c.score), c.score1, c.score2, c.stage2_method)
+        for c in cands[:top_k]
+    ]
+
+
+def _clip01(v: float) -> float:
+    return float(min(max(v, 0.0), 1.0))
 
 
 # --------------------------------------------------------------------------- helpers
@@ -549,6 +560,8 @@ class SklearnTrainer:
             second_stage=second_stage,
             train_with_tiles=use_tiles,
             c_value=c_best,
+            ref_sha=[im.sha for im in images],
+            ref_dest=[im.dest for im in images],
         )
         out_dir = Path(s.data_dir) / "models" / "_tmp" / f"fit-{uuid.uuid4().hex[:12]}"
         out_dir.mkdir(parents=True, exist_ok=True)

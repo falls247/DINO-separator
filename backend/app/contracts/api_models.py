@@ -57,7 +57,9 @@ class ClassifierSettings(BaseModel):
 
 class ExtractorSettings(BaseModel):
     model_id: str
-    model_path: str | None = None  # 重みのローカルフォルダ（HF 形式）。指定時は model_id より優先し、ネットワークに出ない
+    model_path: str | None = (
+        None  # 重みのローカルフォルダ（HF 形式）。指定時は model_id より優先し、ネットワークに出ない
+    )
     long_side: int = Field(768, ge=64)
     tile_overlap: float = Field(0.2, ge=0, lt=1)
     min_short_side: int = Field(224, ge=1)
@@ -139,10 +141,41 @@ class CreateFolderResponse(BaseModel):
 
 
 # ---------------------------------------------------------------- inbox
+
+
 class CandidateOut(BaseModel):
     path: str
     target: str
     score: float
+    # 内訳。score = score1 × score2。内訳のない古い結果では null
+    score1: float | None = None  # 第1段（分類対象）の確率
+    score2: float | None = None  # 第2段（振り分け先）の確率。第2段なしは null
+    stage2_method: Stage2Method | None = None
+
+
+class NeighborOut(BaseModel):
+    """分類した画像に似ている学習画像。サムネイルは GET /api/library/images/{sha256}/thumb。"""
+
+    sha256: str
+    dest: str
+    similarity: float
+
+
+class TileTargetOut(BaseModel):
+    target: str
+    prob: float
+
+
+class PredictionDetailOut(BaseModel):
+    """候補の判定根拠。「該当なし」は max_prob < tau1 または max_sim < tau2、
+    「混在」は tile_targets（タイルごとの第1候補）で示す。neighbors は類似度の降順。"""
+
+    max_prob: float
+    max_sim: float
+    tau1: float
+    tau2: float
+    tile_targets: list[TileTargetOut] = Field(default_factory=list)
+    neighbors: list[NeighborOut] = Field(default_factory=list)
 
 
 class InboxItem(BaseModel):
@@ -157,6 +190,7 @@ class InboxItem(BaseModel):
     hold_reason: HoldReason | None = None
     flags: list[ItemFlag] = Field(default_factory=list)
     candidates: list[CandidateOut] = Field(default_factory=list)
+    detail: PredictionDetailOut | None = None  # 内訳のない古い結果・未分類は null
     model_version: int | None = None
     stale: bool = False
     added_at: datetime

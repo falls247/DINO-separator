@@ -11,10 +11,11 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable, Sequence
+from dataclasses import asdict
 from datetime import UTC, datetime
 
 from app.contracts.interfaces import InboxIndex
-from app.contracts.types import Candidate, Prediction
+from app.contracts.types import Candidate, Neighbor, Prediction, PredictionDetail
 from app.store.db import Database
 
 CHUNK = 500
@@ -23,6 +24,20 @@ CHUNK = 500
 def _chunks(items: Sequence[str]) -> Iterable[Sequence[str]]:
     for i in range(0, len(items), CHUNK):
         yield items[i : i + CHUNK]
+
+
+def _load_detail(raw: str | None) -> PredictionDetail | None:
+    if not raw:
+        return None
+    d = json.loads(raw)
+    return PredictionDetail(
+        max_prob=d["max_prob"],
+        max_sim=d["max_sim"],
+        tau1=d["tau1"],
+        tau2=d["tau2"],
+        tile_targets=[(t, p) for t, p in d.get("tile_targets", [])],
+        neighbors=[Neighbor(**n) for n in d.get("neighbors", [])],
+    )
 
 
 class SqlitePredictionStore:
@@ -38,7 +53,7 @@ class SqlitePredictionStore:
             for chunk in _chunks(ids):
                 marks = ",".join("?" * len(chunk))
                 for r in conn.execute(
-                    "SELECT item_id, candidates, flags, model_version, stale FROM predictions "
+                    "SELECT item_id, candidates, flags, model_version, stale, detail FROM predictions "
                     f"WHERE item_id IN ({marks})",
                     list(chunk),
                 ):
@@ -47,19 +62,21 @@ class SqlitePredictionStore:
                         flags=frozenset(json.loads(r["flags"])),
                         model_version=r["model_version"],
                         stale=bool(r["stale"]),
+                        detail=_load_detail(r["detail"]),
                     )
         return out
 
     # --- PredictionWriter
     def put(self, item_id: str, prediction: Prediction) -> None:
         cands = [
-            {"path": c.path, "target": c.target, "score": c.score} for c in prediction.candidates
+            {k: v for k, v in asdict(c).items() if v is not None} for c in prediction.candidates
         ]
+        detail = asdict(prediction.detail) if prediction.detail else None
         with self._db.transaction() as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO predictions"
-                "(item_id, candidates, flags, model_version, stale, created_at) "
-                "VALUES (?,?,?,?,?,?)",
+                "(item_id, candidates, flags, model_version, stale, created_at, detail) "
+                "VALUES (?,?,?,?,?,?,?)",
                 (
                     item_id,
                     json.dumps(cands, ensure_ascii=False),
@@ -67,6 +84,7 @@ class SqlitePredictionStore:
                     prediction.model_version,
                     int(prediction.stale),
                     datetime.now(UTC).isoformat(),
+                    json.dumps(detail, ensure_ascii=False) if detail else None,
                 ),
             )
 

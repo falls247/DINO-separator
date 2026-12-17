@@ -113,7 +113,12 @@ class SqliteJobRunner:
                     return job.id
             job = JobInfo(id=f"job_{uuid.uuid4().hex[:16]}", kind=kind, created_at=_now())
             self._active[job.id] = job
-            self._save(job)
+            try:
+                self._save(job)
+            except Exception:
+                del self._active[job.id]  # 実行されない queued の行を残さない
+                self._last_flush.pop(job.id, None)
+                raise
             self._queue.put((job.id, fn))
             if self._worker is None:
                 self._worker = threading.Thread(target=self._loop, name="job-worker", daemon=True)
@@ -173,7 +178,7 @@ class SqliteJobRunner:
             if job is None:
                 return  # 待機中に中止された
             job.state, job.started_at = "running", _now()
-            self._save(job)
+            self._save_quietly(job)
 
         meter = _RateMeter()
 
@@ -191,7 +196,7 @@ class SqliteJobRunner:
                     else None
                 )
                 if now - self._last_flush.get(job_id, 0.0) >= self._flush_interval:
-                    self._save(job)
+                    self._save_quietly(job)
                 cancelled = job.cancel_requested
             if cancelled:
                 raise AppError("JOB_CANCELLED", CANCELLED_MESSAGE)
@@ -212,7 +217,8 @@ class SqliteJobRunner:
                 job.state, job.result = "succeeded", result
             else:
                 job.state, job.error = "failed", error
-            self._save(job)
+            # 保存に失敗しても _active から外す（残すと同じ kind を投入できない）
+            self._save_quietly(job)
             del self._active[job_id]
             self._last_flush.pop(job_id, None)
 
@@ -224,6 +230,13 @@ class SqliteJobRunner:
                 "finished_at=? WHERE state IN ('queued','running')",
                 (INTERRUPTED_MESSAGE, _iso(_now())),
             )
+
+    def _save_quietly(self, job: JobInfo) -> None:
+        """実行中のジョブの保存。DB の一時的な失敗ではジョブを落とさない（メモリが正で、次の保存で追いつく）。"""
+        try:
+            self._save(job)
+        except Exception:  # noqa: BLE001
+            logger.warning("job save failed (will retry later): %s", job.id, exc_info=True)
 
     def _save(self, job: JobInfo) -> None:
         """呼び出し側が self._lock を持つ。"""

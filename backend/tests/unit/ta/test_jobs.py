@@ -106,7 +106,11 @@ def test_rate_meter_uses_recent_work_and_skips_cached() -> None:
     from app.core.jobs import _RateMeter
 
     m = _RateMeter()
-    for t, cached in ((0.0, 0), (5.0, 500), (10.0, 900)):  # キャッシュ済みを数えている途中（todo 未確定）
+    for t, cached in (
+        (0.0, 0),
+        (5.0, 500),
+        (10.0, 900),
+    ):  # キャッシュ済みを数えている途中（todo 未確定）
         assert m.measure(t, cached, 1000, ProgressDetail(cached=cached))[1:] == (None, None)
 
     def extract(computed: int, cached: int = 900) -> ProgressDetail:
@@ -142,9 +146,63 @@ def test_cancel_running_and_queued(db: Database) -> None:
     assert runner.cancel(running).cancel_requested is True  # type: ignore[union-attr]
     go.set()
     job = wait(runner, running)
-    assert job.state == "failed" and job.error == {"code": "JOB_CANCELLED", "message": "cancelled by user"}
+    assert job.state == "failed" and job.error == {
+        "code": "JOB_CANCELLED",
+        "message": "cancelled by user",
+    }
     assert reached == []
     assert wait(runner, queued).error["code"] == "JOB_CANCELLED"  # type: ignore[index]
     assert runner.cancel(running).state == "failed"  # type: ignore[union-attr]  終わったジョブはそのまま
     assert runner.cancel("job_missing") is None
     assert runner.submit("train", lambda p: {}) != running
+
+
+def _hold_lock(db: Database, seconds: float) -> threading.Thread:
+    started = threading.Event()
+
+    def hold() -> None:
+        with db.transaction():
+            started.set()
+            time.sleep(seconds)
+
+    t = threading.Thread(target=hold)
+    t.start()
+    started.wait(2)
+    return t
+
+
+def test_submit_failure_leaves_no_active_row(tmp_path: Path) -> None:
+    db = Database(tmp_path / "d" / "dino.sqlite3", busy_timeout=0.1)
+    db.migrate()
+    runner = SqliteJobRunner(db, flush_interval=0)
+    t = _hold_lock(db, 0.6)
+    with pytest.raises(Exception, match="locked"):
+        runner.submit("train", lambda p: {})
+    t.join()
+    assert runner.active() == []
+    job_id = runner.submit("train", lambda p: {"ok": 1})  # 再投入できる
+    assert wait(runner, job_id).state == "succeeded"
+    runner.close()
+
+
+def test_progress_save_lock_does_not_fail_job(tmp_path: Path) -> None:
+    db = Database(tmp_path / "d" / "dino.sqlite3", busy_timeout=0.1)
+    db.migrate()
+    runner = SqliteJobRunner(db, flush_interval=0)
+    go, hold = threading.Event(), []
+
+    def fn(progress):  # type: ignore[no-untyped-def]
+        go.wait(2)
+        for i in range(5):
+            progress(i, 5, "scan")
+            time.sleep(0.1)
+        return {"done": True}
+
+    job_id = runner.submit("train", fn)
+    time.sleep(0.2)
+    hold.append(_hold_lock(db, 0.6))
+    go.set()
+    job = wait(runner, job_id)
+    hold[0].join()
+    assert job.state == "succeeded" and job.result == {"done": True}
+    runner.close()

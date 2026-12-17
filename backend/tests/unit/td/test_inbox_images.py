@@ -110,7 +110,10 @@ def test_inbox_index_transitions(env: Env) -> None:
     inbox.mark_predicted(b, frozenset({"mixed"}))
     env.act(c, "hold")
     inbox.mark_predicted(c, frozenset())  # held(user) は変えない
-    status = {r["id"]: (r["status"], r["hold_reason"]) for r in env.client.get("/api/inbox").json()["items"]}
+    status = {
+        r["id"]: (r["status"], r["hold_reason"])
+        for r in env.client.get("/api/inbox").json()["items"]
+    }
     assert status == {a: ("predicted", None), b: ("held", "auto"), c: ("held", "user")}
     assert [p[0] for p in inbox.pending(None)] == []
     assert {p[0] for p in inbox.pending([a, c, "itm_zzz"])} == {a, c}  # 状態は問わない
@@ -154,7 +157,9 @@ def test_images_thumb_full_and_cache(env: Env) -> None:
     out = Image.open(io.BytesIO(thumb.content))
     assert out.format == "WEBP" and max(out.size) == 320 and out.size[1] > out.size[0]
     assert list((env.settings.data_dir / "thumbs").rglob("*.webp"))
-    again = env.client.get(f"/api/images/{item}/thumb", headers={"If-None-Match": thumb.headers["etag"]})
+    again = env.client.get(
+        f"/api/images/{item}/thumb", headers={"If-None-Match": thumb.headers["etag"]}
+    )
     assert again.status_code == 304
     full = env.client.get(f"/api/images/{item}/full")
     assert full.status_code == 200 and full.content == src.read_bytes()
@@ -162,7 +167,35 @@ def test_images_thumb_full_and_cache(env: Env) -> None:
     # 保存後も同じ ID で配信される。存在しない ID・パス指定は 404
     (env.library / "A").mkdir()
     assert env.act(item, "save", "A")["ok"]
-    assert env.client.get(f"/api/images/{item}/full").content == (env.library / "A/wide.jpg").read_bytes()
+    assert (
+        env.client.get(f"/api/images/{item}/full").content
+        == (env.library / "A/wide.jpg").read_bytes()
+    )
     for bad in ("itm_nope", "..%2F..%2Fetc%2Fpasswd", "A%2Fwide.jpg"):
         assert env.client.get(f"/api/images/{bad}/full").status_code == 404
         assert env.client.get(f"/api/images/{bad}/thumb").status_code == 404
+
+
+def test_sync_hashes_outside_write_transaction(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    """ハッシュ計算中は DB の書き込みロックを持たない（他スレッドの書き込みを待たせない）。"""
+    from app.store import inbox as inbox_mod
+
+    make_image(env.temp / "a.png", 1)
+    make_image(env.temp / "b.png", 2)
+    real = inbox_mod.sha256_file
+    probed: list[bool] = []
+
+    def probe(path):  # type: ignore[no-untyped-def]
+        with env.container.db.connect() as conn:
+            conn.execute("PRAGMA busy_timeout=0")
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute("ROLLBACK")
+                probed.append(True)
+            except Exception:  # noqa: BLE001
+                probed.append(False)
+        return real(path)
+
+    monkeypatch.setattr(inbox_mod, "sha256_file", probe)
+    assert env.inbox().sync() == (2, 0)
+    assert probed == [True, True]

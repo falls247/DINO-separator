@@ -115,6 +115,7 @@
 - API の関数は同期 `def`（FastAPI のスレッドプールで動く）
 - DB 接続は操作ごとに開く（`Database` が `check_same_thread=False`、WAL、`foreign_keys=ON` で開く）。接続をスレッド間で共有しない
 - `Database.transaction()` は `BEGIN IMMEDIATE`
+- 書き込みトランザクションの中で重い処理（ハッシュ・画像ヘッダー読み込み）をしない。`InboxStore.sync` は計算を外で済ませ、短いトランザクションで反映する。接続の busy timeout は 30 秒（`Database(busy_timeout=)`）。`SqliteJobRunner` は実行中の進捗・状態保存の失敗でジョブを落とさず（`_save_quietly`）、`submit` は保存に失敗したら `_active` から外して例外を返す
 - フロントの受信箱は全ページを先に読み込み、描画だけを仮想化する（`@tanstack/react-virtual`）。選択とカーソルは DOM のフォーカスではなく ID で Zustand に持つ（仮想化で DOM が消えるため）
 - ジョブは kind を問わず `SqliteJobRunner` のワーカースレッド1本で直列に実行する（GPU を同時に使わないため）。`submit` は同じ kind が queued・running なら既存 ID を返す。進捗はメモリが正で、DB へは 1 秒に 1 回だけ書く。生成時に queued・running の行を failed（JOB_FAILED）にする
 - 特徴抽出（`CachedFeatureStore._run`）だけは、画像の読み込みと前処理（`_prepare`）を内部の `ThreadPoolExecutor`（`default_workers()`＝最大4本、名前は `preprocess`）で並べ、次のチャンクを投入してから今のチャンクを推論する（CPU の前処理と GPU の推論を重ねる）。先読みは1チャンクまで（ビューは1枚で数十 MB の float32）。結果は投入順に受け取り、推論・`_save`・件数・`report()` はジョブスレッドに残す。`_prepare` は DB・Settings に触れない（パラメータは呼び出し前に読んで渡す）。抜けるときは中止でも `shutdown(wait=True, cancel_futures=True)` で待ちを捨てる

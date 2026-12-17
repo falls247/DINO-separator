@@ -49,12 +49,14 @@ from app.fakes import (
     InlineJobRunner,
 )
 from app.fakes.ml import sample_bundle
+from app.maintenance import clean_model_tmp
 from app.ml.features import CachedFeatureStore
 from app.ml.model_store import SqliteModelStore
 from app.ml.predictor import SklearnPredictor
 from app.ml.trainer import SklearnTrainer
 from app.pipeline.fake_extractor import ColorExtractor, FakeModelIdSettings
 from app.pipeline.predictions import SqlitePredictionStore
+from app.security import HostOriginGuardMiddleware, build_allowed_hosts, build_allowed_origins
 from app.store.db import Database
 from app.store.inbox import InboxStore
 from app.store.library import LibraryStore
@@ -180,6 +182,7 @@ def create_app(container: Container | None = None, static_dir: Path | None = Non
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         c: Container = app.state.container
         c.db.migrate()
+        clean_model_tmp(Path(c.settings.data_dir))  # 中断した fit の一時フォルダ（ジョブは起動時にすべて中断扱い）
         yield
         close = getattr(c.job_runner, "close", None)
         if callable(close):
@@ -193,19 +196,35 @@ def create_app(container: Container | None = None, static_dir: Path | None = Non
     )
     app.state.container = container if container is not None else build_container()
     _install_error_handlers(app)
-    if os.environ.get("DINO_SEPARATOR_DEV") == "1":
+    dev = os.environ.get("DINO_SEPARATOR_DEV") == "1"
+    if dev:
         app.add_middleware(
             CORSMiddleware,
             allow_origins=DEV_ORIGINS,
             allow_methods=["*"],
             allow_headers=["*"],
         )
+    # 最後に足す＝最外殻。CORS の事前確認（OPTIONS）より前に不正 Host を弾く
+    dev_origins = DEV_ORIGINS if dev else []
+    port = _listen_port()
+    app.add_middleware(
+        HostOriginGuardMiddleware,
+        allowed_hosts=build_allowed_hosts(port, dev_origins),
+        allowed_origins=build_allowed_origins(port, dev_origins),
+    )
     for module in (settings, jobs, models, library, inbox, items, images, train, classify):
         app.include_router(module.router, responses=ERROR_RESPONSES)
     dist = static_dir if static_dir is not None else DEFAULT_STATIC_DIR
     if (dist / "index.html").is_file():
         _install_static(app, dist)
     return app
+
+
+def _listen_port() -> int:
+    try:
+        return int(os.environ.get("DINO_SEPARATOR_PORT", DEFAULT_PORT))
+    except ValueError:
+        return DEFAULT_PORT
 
 
 def run() -> None:

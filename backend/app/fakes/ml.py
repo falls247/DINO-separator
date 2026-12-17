@@ -16,7 +16,9 @@ from app.contracts.types import (
     FeatureSignature,
     ImageFeatures,
     ModelBundle,
+    Neighbor,
     Prediction,
+    PredictionDetail,
     ProgressFn,
     TrainingSample,
 )
@@ -24,10 +26,21 @@ from app.contracts.types import (
 FAKE_CREATED_AT = datetime(2026, 12, 10, 9, 0, tzinfo=UTC)
 
 FAKE_CANDIDATES = [
-    Candidate("分類対象A/サブX", "分類対象A", 0.82),
-    Candidate("分類対象A", "分類対象A", 0.11),
-    Candidate("分類対象B/サブY", "分類対象B", 0.04),
+    Candidate("分類対象A/サブX", "分類対象A", 0.82, 0.9, 0.9111, "knn"),
+    Candidate("分類対象A", "分類対象A", 0.11, 0.9, 0.1222, "knn"),
+    Candidate("分類対象B/サブY", "分類対象B", 0.04, 0.05, 0.8, "logreg"),
 ]
+FAKE_DETAIL = PredictionDetail(
+    max_prob=0.9,
+    max_sim=0.87,
+    tau1=0.6,
+    tau2=0.5,
+    tile_targets=[("分類対象A", 0.93), ("分類対象B", 0.71)],
+    neighbors=[
+        Neighbor("a" * 64, "分類対象A/サブX", 0.87),
+        Neighbor("b" * 64, "分類対象A/サブX", 0.81),
+    ],
+)
 
 
 def fake_metrics(samples: Sequence[TrainingSample]) -> dict[str, Any]:
@@ -110,7 +123,10 @@ class FakePredictor:
 
     def predict(self, features: ImageFeatures, bundle: ModelBundle, top_k: int) -> Prediction:
         return Prediction(
-            candidates=list(FAKE_CANDIDATES[:top_k]), flags=self.flags, model_version=bundle.version
+            candidates=list(FAKE_CANDIDATES[:top_k]),
+            flags=self.flags,
+            model_version=bundle.version,
+            detail=FAKE_DETAIL,
         )
 
 

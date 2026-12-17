@@ -11,6 +11,7 @@ export const qk = {
   inbox: ['inbox'] as const,
   inboxList: (q: InboxQuery) => ['inbox', 'list', q] as const,
   operations: ['operations'] as const,
+  latestJob: (kind: 'train' | 'classify') => ['jobs', 'latest', kind] as const,
 };
 
 // config.toml は手で編集され得るため、画面を開くたびに取得し直す。
@@ -20,6 +21,19 @@ export const useTrainSummary = () => useQuery({ queryKey: qk.trainSummary, query
 export const useModels = () => useQuery({ queryKey: qk.models, queryFn: api.listModels, staleTime: 0, refetchOnMount: 'always' });
 export const useModel = (version: number | null) =>
   useQuery({ queryKey: qk.model(version ?? -1), queryFn: () => api.getModel(version as number), enabled: version !== null, placeholderData: keepPreviousData });
+
+export const useCvResults = (version: number, truth: string | null, predicted: string | null) =>
+  useInfiniteQuery({
+    queryKey: ['models', version, 'cv-results', truth, predicted] as const,
+    initialPageParam: 1,
+    queryFn: ({ pageParam }) => api.getCvResults(version, { truth: truth as string, predicted: predicted as string, page: pageParam }),
+    getNextPageParam: (last) => (last.page * last.page_size < last.total ? last.page + 1 : undefined),
+    enabled: truth !== null && predicted !== null,
+  });
+
+/** kind ごとの直近の終了ジョブ。再読み込みのあいだに終わった結果を出すために使う。 */
+export const useLatestJob = (kind: 'train' | 'classify') =>
+  useQuery({ queryKey: qk.latestJob(kind), queryFn: () => api.getLatestJob(kind), staleTime: 0, refetchOnMount: 'always' });
 
 export function useInboxList(q: Omit<InboxQuery, 'page'>, enabled = true) {
   return useInfiniteQuery({

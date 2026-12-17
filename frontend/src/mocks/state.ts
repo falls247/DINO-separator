@@ -4,6 +4,8 @@
  */
 import type {
   Candidate,
+  CvResultItem,
+  CvResultsPage,
   InboxItem,
   ItemAction,
   ItemActionResult,
@@ -32,6 +34,8 @@ export interface MockOptions {
   sse: boolean;
   /** ジョブの進行速度（2 で倍速） */
   speed: number;
+  /** true で、再読み込みのあいだに終わった未表示のジョブ（学習：成功と失敗画像、分類：再起動で中断）を初期状態に持つ */
+  finished: boolean;
 }
 
 export function parseOptions(search: string, env: Record<string, string | undefined> = {}): MockOptions {
@@ -45,6 +49,7 @@ export function parseOptions(search: string, env: Record<string, string | undefi
     models: Math.max(0, Math.floor(num('mock_models', 'VITE_MOCK_MODELS', 3))),
     sse: (p.get('mock_sse') ?? env.VITE_MOCK_SSE ?? '1') !== '0',
     speed: Math.max(0.1, num('mock_speed', 'VITE_MOCK_SPEED', 1)),
+    finished: (p.get('mock_finished') ?? env.VITE_MOCK_FINISHED ?? '0') === '1',
   };
 }
 
@@ -133,6 +138,8 @@ function normalizeSettings(s: SettingsBody): SettingsBody {
   return structuredClone(s);
 }
 
+const round3 = (x: number) => Math.round(x * 1000) / 1000;
+
 export class MockDb {
   readonly options: MockOptions;
   settings: SettingsBody;
@@ -157,6 +164,7 @@ export class MockDb {
     this.ensureUnknownFolder();
     this.seedModels();
     this.seedItems();
+    if (options.finished) this.seedFinishedJobs();
   }
 
   /** 該当なし保存先が正解ルート配下なら、そのフォルダを木に含める（学習対象外の印つき）。 */
@@ -378,7 +386,9 @@ export class MockDb {
     });
     const stage2 = targets.map((t) => {
       const subs = trainable.filter((p) => p.startsWith(t + '/'));
-      return { target: t, method: (subs.length >= 2 ? 'logreg' : 'none') as 'logreg' | 'none', n_classes: subs.length, accuracy: subs.length >= 2 ? 0.8 + rnd() * 0.17 : null };
+      const min = this.settings.classifier.min_class_size ?? 5;
+      const method = (subs.length < 2 ? 'none' : subs.some((p) => (this.counts.get(p) ?? 0) < min) ? 'knn' : 'logreg') as 'logreg' | 'knn' | 'none';
+      return { target: t, method, n_classes: subs.length, accuracy: subs.length >= 2 ? 0.8 + rnd() * 0.17 : null };
     });
     const maxProb: number[] = [];
     const maxSim: number[] = [];
@@ -417,6 +427,42 @@ export class MockDb {
     const m = this.models.find((x) => x.version === version);
     if (!m) throw new MockHttpError(404, 'NOT_FOUND', `版 ${version} は存在しない`);
     return structuredClone(m);
+  }
+
+  /** 混同行列の件数どおりに画像ごとの結果を作る。最古の版（複数あるとき）は「結果なし」の古い版として振る舞う。 */
+  cvResults(version: number, truth: string | null, predicted: string | null, page: number, pageSize: number): CvResultsPage {
+    const m = this.getModel(version);
+    if (version === 1 && this.models.length > 1) return { version, available: false, total: 0, page, page_size: pageSize, items: [] };
+    const { labels, matrix } = m.metrics.stage1.confusion;
+    const rows: CvResultItem[] = [];
+    matrix.forEach((row, i) =>
+      row.forEach((n, j) => {
+        const t = labels[i] as string;
+        const p = labels[j] as string;
+        if ((truth && t !== truth) || (predicted && p !== predicted)) return;
+        const rnd = mulberry32(hashString(`cv${version}-${i}-${j}`));
+        for (let k = 0; k < n; k++) {
+          const prob = i === j ? 0.3 + rnd() * 0.7 : 0.4 + rnd() * 0.6;
+          rows.push({
+            sha256: `cv${version}x${i}x${j}x${k}`.padEnd(64, '0'),
+            path: `${t}/img_${String(k + 1).padStart(3, '0')}.jpg`,
+            truth_target: t,
+            truth_dest: t,
+            predicted_target: p,
+            candidates: [
+              { path: p, target: p, score: round3(prob) },
+              { path: t, target: t, score: round3((1 - prob) * 0.6) },
+              { path: labels[(i + 1) % labels.length] as string, target: labels[(i + 1) % labels.length] as string, score: round3((1 - prob) * 0.2) },
+            ],
+            max_prob: round3(prob),
+            max_sim: round3(0.5 + rnd() * 0.5),
+          });
+        }
+      }),
+    );
+    const diag = truth !== null && truth === predicted;
+    rows.sort((a, b) => (diag ? a.max_prob - b.max_prob : b.max_prob - a.max_prob) || a.path.localeCompare(b.path));
+    return { version, available: true, total: rows.length, page, page_size: pageSize, items: rows.slice((page - 1) * pageSize, page * pageSize) };
   }
 
   activateModel(version: number): ModelSummary {
@@ -488,7 +534,36 @@ export class MockDb {
     return [...this.jobs.values()].map((j) => this.view(j)).filter((j) => j.state === 'queued' || j.state === 'running');
   }
 
+  /** 再読み込みのあいだに終わったジョブ（サーバー側に残っている想定）。 */
+  private past: Job[] = [];
+  private seenIds = new Set<string>();
+
+  private seedFinishedJobs() {
+    const at = Date.now() - 20 * 60_000;
+    const base = { cancel_requested: false, started_at: iso(at - 600_000), created_at: iso(at - 600_000), finished_at: iso(at) };
+    const done = { done: 1, total: 1 };
+    this.past.push(
+      { ...base, id: 'job_past_train', kind: 'train', state: 'succeeded', progress: { ...done, phase: 'evaluate' }, error: null, seen: false, result: { model_version: Math.max(0, ...this.models.map((m) => m.version)) + 1, n_images: 1200, n_failed: 2, failures: [{ path: '分類対象C/broken_001.png', reason: '画像として読み込めない' }, { path: '分類対象A/broken_002.png', reason: '画像として読み込めない' }] } },
+      { ...base, id: 'job_past_classify', kind: 'classify', state: 'failed', progress: { ...done, phase: 'predict' }, error: { code: 'JOB_FAILED', message: 'interrupted by server restart' }, seen: false, result: null },
+    );
+  }
+
+  latestJob(kind: string): Job | null {
+    const all = [...this.past, ...[...this.jobs.values()].map((j) => this.view(j))].filter((j) => j.kind === kind && (j.state === 'succeeded' || j.state === 'failed'));
+    all.sort((a, b) => String(a.finished_at).localeCompare(String(b.finished_at)));
+    const j = all.at(-1);
+    return j ? { ...j, seen: this.seenIds.has(j.id) } : null;
+  }
+
+  markJobSeen(id: string): Job {
+    const j = this.getJob(id);
+    if (j.state === 'succeeded' || j.state === 'failed') this.seenIds.add(id);
+    return { ...j, seen: this.seenIds.has(id) };
+  }
+
   getJob(id: string): Job {
+    const past = this.past.find((x) => x.id === id);
+    if (past) return { ...past, seen: this.seenIds.has(id) };
     const j = this.jobs.get(id);
     if (!j) throw new MockHttpError(404, 'NOT_FOUND', `ジョブ ${id} は存在しない`);
     return this.view(j);
@@ -537,6 +612,7 @@ export class MockDb {
       cancel_requested: j.cancelAt != null && !cancelled,
       error: cancelled ? { code: 'JOB_CANCELLED', message: 'cancelled by user' } : null,
       result: done ? this.resultOf(j) : null,
+      seen: this.seenIds.has(j.id),
       created_at: iso(j.createdAt),
       started_at: iso(j.createdAt + 100),
       finished_at: done ? iso(j.createdAt + j.durationMs) : cancelled ? iso(j.cancelAt ?? now) : null,
@@ -601,10 +677,24 @@ export class MockDb {
     const cands: Candidate[] = paths.map((p, i) => {
       const score = i === 0 ? top : Math.round(rest * (i === 1 ? 1 : 0.4) * 1000) / 1000;
       if (i === 1) rest = rest * 0.5;
-      return { path: p, target: p.split('/')[0] as string, score };
+      // 内訳は score = score1 × score2 になるように作る（第2段なしは score2 = null）
+      const tgt = p.split('/')[0] as string;
+      const hasSub = p.includes('/');
+      const score1 = hasSub ? Math.min(1, Math.round(Math.sqrt(score) * 1000) / 1000) : score;
+      const score2 = hasSub ? Math.round((score / Math.max(score1, 0.001)) * 1000) / 1000 : null;
+      return { path: p, target: tgt, score, score1, score2, stage2_method: hasSub ? (i % 2 ? 'logreg' : 'knn') : 'none' };
     });
     cands.sort((a, b) => b.score - a.score);
     it.candidates = cands;
+    const unknown = flags.includes('unknown');
+    it.detail = {
+      max_prob: unknown ? Math.round(top * 1000) / 1000 : Math.min(0.99, Math.round((top + 0.1) * 1000) / 1000),
+      max_sim: unknown ? 0.31 : 0.84,
+      tau1: 0.5,
+      tau2: 0.45,
+      tile_targets: flags.includes('mixed') ? paths.slice(0, 2).map((p, i) => ({ target: p.split('/')[0] as string, prob: 0.9 - i * 0.1 })) : [],
+      neighbors: cands.slice(0, 5).concat(cands).slice(0, 5).map((c, i) => ({ sha256: `${hashString(it.id + i).toString(16).padStart(8, '0')}`.repeat(8), dest: c.path, similarity: Math.round((0.9 - i * 0.05) * 1000) / 1000 })),
+    };
     it.flags = flags;
     it.model_version = modelVersion;
     it.stale = false;

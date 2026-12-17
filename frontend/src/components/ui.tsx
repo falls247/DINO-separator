@@ -46,6 +46,21 @@ export function ProgressBar({ done, total, label }: { done: number; total: numbe
   );
 }
 
+/** 総量が分からない読み込み用の不定進捗。経過秒を添えて固まっていないことを示す */
+export function IndeterminateProgress({ label, elapsedSec }: { label: string; elapsedSec?: number }) {
+  return (
+    <div role="status" aria-live="polite">
+      <div className="mb-1 flex justify-between text-xs text-muted tnum">
+        <span>{label}</span>
+        {elapsedSec !== undefined && elapsedSec >= 2 && <span>{elapsedSec} 秒経過</span>}
+      </div>
+      <div role="progressbar" aria-label={label} className="h-2 overflow-hidden rounded-full bg-surface2">
+        <div className="h-full w-full animate-pulse rounded-full bg-accent" />
+      </div>
+    </div>
+  );
+}
+
 export function Card({ title, actions, children, className = '' }: { title?: ReactNode; actions?: ReactNode; children: ReactNode; className?: string }) {
   return (
     <section className={`rounded-lg border border-border bg-surface ${className}`}>

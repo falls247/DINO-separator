@@ -11,10 +11,17 @@ import numpy as np
 
 from app.contracts.errors import AppError
 from app.contracts.interfaces import Settings
-from app.contracts.types import ImageFeatures, ModelBundle, Prediction
+from app.contracts.types import (
+    ImageFeatures,
+    ModelBundle,
+    Neighbor,
+    Prediction,
+    PredictionDetail,
+)
 from app.ml.trainer import ARTIFACT_FILE, ClassifierArtifact, combine_rows, rank_destinations
 
 CACHE_SIZE = 3
+N_NEIGHBORS = 5  # 「似ている学習画像」の最大枚数
 
 
 class SklearnPredictor:
@@ -74,12 +81,46 @@ class SklearnPredictor:
         tau1 = s.tau1 if s.tau1 is not None else bundle.thresholds.get("tau1", 0.0)
         tau2 = s.tau2 if s.tau2 is not None else bundle.thresholds.get("tau2", 0.0)
         flags: set[str] = set()
-        max_sim = float((ref @ g[0]).max())
-        if float(p1.max()) < tau1 or max_sim < tau2:
+        sims = ref @ g[0]
+        max_sim = float(sims.max())
+        max_prob = float(p1.max())
+        if max_prob < tau1 or max_sim < tau2:
             flags.add("unknown")
+        tile_targets: list[tuple[str, float]] = []
         if len(tiles) >= 2:
             tile_p = p_rows[1:]
+            tile_best = tile_p.argmax(axis=1)
             confident = tile_p.max(axis=1) >= float(s.mixed_confidence)
-            if len(set(tile_p.argmax(axis=1)[confident].tolist())) >= 2:
+            if len(set(tile_best[confident].tolist())) >= 2:
                 flags.add("mixed")
-        return Prediction(candidates=cands, flags=frozenset(flags), model_version=bundle.version)
+                tile_targets = [
+                    (art.targets[int(b)], float(tile_p[i, b])) for i, b in enumerate(tile_best)
+                ]
+        detail = PredictionDetail(
+            max_prob=max_prob,
+            max_sim=max_sim,
+            tau1=float(tau1),
+            tau2=float(tau2),
+            tile_targets=tile_targets,
+            neighbors=_neighbors(art, sims),
+        )
+        return Prediction(
+            candidates=cands,
+            flags=frozenset(flags),
+            model_version=bundle.version,
+            detail=detail,
+        )
+
+
+def _neighbors(art: ClassifierArtifact, sims: np.ndarray) -> list[Neighbor]:
+    """類似度の高い学習画像を上位から返す。行と画像の対応がない古い版では空。"""
+    shas = art.ref_sha
+    if not shas or len(shas) != len(sims):
+        return []
+    k = min(N_NEIGHBORS, len(sims))
+    top = np.argpartition(-sims, k - 1)[:k]
+    top = top[np.argsort(-sims[top], kind="stable")]
+    dests = art.ref_dest
+    return [
+        Neighbor(shas[int(i)], dests[int(i)] if dests else "", float(sims[int(i)])) for i in top
+    ]

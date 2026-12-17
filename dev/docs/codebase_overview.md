@@ -43,7 +43,8 @@
 | `backend/app/deps.py` | `Container` と FastAPI 用の取得関数 | T0 |
 | `backend/app/fakes/` | 全インターフェースのフェイク | T0 |
 | `backend/app/store/db.py` | SQLite 接続、トランザクション、マイグレーション | T0 |
-| `backend/app/main.py` | `create_app()`、`build_container()`（実物）、`build_fake_container()`（フェイク）、エラーハンドラー、lifespan（マイグレーション）、開発時 CORS、`frontend/dist` の静的配信、`run()` | TA（配線は TE） |
+| `backend/app/main.py` | `create_app()`、`build_container()`（実物）、`build_fake_container()`（フェイク）、エラーハンドラー、lifespan（マイグレーション）、開発時 CORS、Host/Origin 検証の組み込み、`frontend/dist` の静的配信、`run()` | TA（配線は TE） |
+| `backend/app/security.py` | `HostOriginGuardMiddleware`（Host を全要求、Origin を POST/PUT/PATCH/DELETE で検証。許可は `127.0.0.1`/`localhost`/`[::1]` の `:DINO_SEPARATOR_PORT`、開発時は DEV_ORIGINS も） | TA |
 | `backend/app/core/config.py` | `ConfigSettings`（Settings と SettingsAdmin を兼ねる）、`resolve_config_path()` | TA |
 | `backend/app/core/paths.py` | `LocalPathGuard` | TA |
 | `backend/app/core/jobs.py` | `SqliteJobRunner`（jobs テーブル、ワーカースレッド1本） | TA |
@@ -51,11 +52,14 @@
 | `backend/app/ml/preprocess.py` | 画像の読み込み（EXIF 回転、透過→白、GIF 先頭）、`target_size`、`tile_boxes`、`build_views`。PIL と numpy のみ | TB |
 | `backend/app/ml/extractor.py` | 抽出器 Protocol `Extractor`、`DinoExtractor`（HF `AutoModel`）、`ExtractorOOM`、`ModelLoadError` | TB |
 | `backend/app/ml/features.py` | `CachedFeatureStore`、`PREPROCESS_VERSION`、`prune` コマンド | TB |
+| `backend/app/maintenance.py` | data_dir の掃除コマンド（`python -m app.maintenance prune`）と、起動時の `models/_tmp` の掃除（`clean_model_tmp`）。data_dir 内の削除は `_delete_in` に集約 | 横断 |
 | `backend/scripts/bench_features.py` | 1画像あたりの時間と VRAM の計測（V1・V5 用） | TB |
+| `backend/scripts/eval_configs.py`（例：`eval_configs.example.json`） | 設定の組み合わせを実データで比べる評価（V1〜V5）。交差検証の正解率・unknown_detection・保留率・抽出時間・VRAM と、`--kind` の種類別正解率を表にする。作業 `data_dir` はリポジトリの外。`--fake` で軽い抽出器（CI のテストは `tests/unit/tb/test_eval_configs.py`） | TB |
 | `backend/scripts/e2e_gpu.py` | GPU での手動の通し確認（`model_path` のモデルで抽出 → 学習 → 分類 → 保存）。作業フォルダはリポジトリの外に置く | TB・TE |
 | `backend/scripts/make_tiny_dinov3.py` | 乱数初期化の小さな DINOv3（HF 形式）をフォルダに作る。実重みなしでパス指定と抽出の経路を確かめる | TB |
 | `backend/app/ml/trainer.py` | `SklearnTrainer`、成果物 `ClassifierArtifact`・`Stage2Model`、候補生成 `rank_destinations`・`combine_rows`（予測と共有） | TC |
 | `backend/app/ml/predictor.py` | `SklearnPredictor`（成果物を版ごとに LRU 3 件でキャッシュ） | TC |
+| `backend/app/ml/trainer.py` の `_write_cv_results` | 交差検証の画像ごとの結果を `cv_results.json`（版のフォルダ。sha256・正解ルートからの相対パス・正解・第1段の予測・上位3候補・最大確率・最大類似度）に書く。`api/models.py` の `GET /api/models/{v}/cv-results` が読む（ファイルなしの古い版は `available=false`）。`api/images.py` の `GET /api/library-images/{sha256}/thumb` は `LibraryStore.locate_training_image`（images テーブルから現在地を引く。ルート外・直下・隠し・除外・該当なし保存先・消えた画像は 404）で解決する | TC・TD |
 | `backend/app/ml/model_store.py` | `SqliteModelStore`（`data_dir/models/v{n}/{model.joblib, meta.json}`、models テーブル） | TC |
 | `backend/tests/unit/tc/bench_train.py` | 3,000 枚の学習時間の計測（pytest では実行しない） | TC |
 | `backend/app/store/fsops.py` | ファイル操作の土台。名前の予約（O_EXCL）、`move_without_overwrite`、唯一の削除関数 `remove_file_safely` | TD |
@@ -78,7 +82,8 @@
 | `frontend/src/components/jobProgress.ts`、`ProgressFacts.tsx` | 進捗の内訳（件数・バイト数・速度・残り時間）の表示文と表示。学習画面と受信箱の分類で共用 | frontend |
 | `frontend/src/components/FolderPicker.tsx`、`folderTree.ts` | 保存先のフォルダ選択（受信箱の F）。折りたたみのツリーで、最初は最上位と第1候補の祖先だけを開く。検索中は該当するフォルダを平らに出す。表示順の計算は `folderTree.ts` | frontend |
 | `frontend/src/components/CancelJobButton.tsx` | ジョブの中止ボタン（学習画面・受信箱の分類）と、中止で終わったかの判定 `isCancelled` | frontend |
-| `frontend/src/hooks/useResumeJobs.ts` | 起動時に `GET /api/jobs` で実行中のジョブ ID を取り直す（`Shell` で呼ぶ。再読み込み・別タブで進捗へ戻るため） | frontend |
+| `frontend/src/hooks/useResumeJobs.ts` | 起動時に `GET /api/jobs` で実行中のジョブ ID を取り直し、`GET /api/jobs/latest` の未表示の終了ジョブを完了トーストで1回知らせて `POST /api/jobs/{id}/seen` で表示済みにする（`Shell` で呼ぶ） | frontend |
+| `frontend/src/components/LastJobResult.tsx` | 終わったジョブの結果欄（終了時刻、成功／失敗／中止／再起動で中断、失敗画像の一覧）。学習画面と受信箱が使う | frontend |
 | `frontend/src/mocks/` | `state.ts`（モックの状態とロジック。MSW に依存しない）、`handlers.ts`（MSW の薄い層） | frontend |
 | `frontend/e2e/` | Playwright（モック使用）の通しテスト | frontend |
 | `frontend/e2e-real/`、`playwright.real.config.ts`、`scripts/e2e-real.mjs`、`scripts/make-test-data.mjs` | 実バックエンドでの E2E（テストデータ生成、バックエンドと Vite の起動・停止、再起動後の永続化と静的配信の確認） | frontend |
@@ -115,6 +120,7 @@
 - API の関数は同期 `def`（FastAPI のスレッドプールで動く）
 - DB 接続は操作ごとに開く（`Database` が `check_same_thread=False`、WAL、`foreign_keys=ON` で開く）。接続をスレッド間で共有しない
 - `Database.transaction()` は `BEGIN IMMEDIATE`
+- 書き込みトランザクションの中で重い処理（ハッシュ・画像ヘッダー読み込み）をしない。`InboxStore.sync` は計算を外で済ませ、短いトランザクションで反映する。接続の busy timeout は 30 秒（`Database(busy_timeout=)`）。`SqliteJobRunner` は実行中の進捗・状態保存の失敗でジョブを落とさず（`_save_quietly`）、`submit` は保存に失敗したら `_active` から外して例外を返す
 - フロントの受信箱は全ページを先に読み込み、描画だけを仮想化する（`@tanstack/react-virtual`）。選択とカーソルは DOM のフォーカスではなく ID で Zustand に持つ（仮想化で DOM が消えるため）
 - ジョブは kind を問わず `SqliteJobRunner` のワーカースレッド1本で直列に実行する（GPU を同時に使わないため）。`submit` は同じ kind が queued・running なら既存 ID を返す。進捗はメモリが正で、DB へは 1 秒に 1 回だけ書く。生成時に queued・running の行を failed（JOB_FAILED）にする
 - 特徴抽出（`CachedFeatureStore._run`）だけは、画像の読み込みと前処理（`_prepare`）を内部の `ThreadPoolExecutor`（`default_workers()`＝最大4本、名前は `preprocess`）で並べ、次のチャンクを投入してから今のチャンクを推論する（CPU の前処理と GPU の推論を重ねる）。先読みは1チャンクまで（ビューは1枚で数十 MB の float32）。結果は投入順に受け取り、推論・`_save`・件数・`report()` はジョブスレッドに残す。`_prepare` は DB・Settings に触れない（パラメータは呼び出し前に読んで渡す）。抜けるときは中止でも `shutdown(wait=True, cancel_futures=True)` で待ちを捨てる
@@ -128,7 +134,7 @@
 |---|---|---|
 | 外部 API の形を変える | `contracts/api_models.py` → 該当 `api/*.py` → `uv run python -m app.export_openapi` → フロントの型再生成 | フロント担当と合意が必要。`tests/unit/t0` がサンプルの存在を確認する |
 | インターフェースを変える | `contracts/interfaces.py` → `fakes/` → 実装トラック → T0a 4節 | フェイクと実装を同じコミットで直す |
-| 前処理パラメータなど、特徴の署名に関わる設定を足す | `contracts/types.py` の `FeatureSignature` → `ml/features.py` の `signature()`・キャッシュ鍵 → `ml/model_store.py` の保存と `is_usable` | `tests/integration` の「設定変更で使用不可」を確認 |
+| 前処理パラメータなど、特徴の署名に関わる設定を足す | `contracts/types.py` の `FeatureSignature` → `ml/features.py` の `signature()`・キャッシュ鍵 → `ml/model_store.py` の保存と `is_usable` | `tests/integration` の「設定変更で使用不可」を確認。抽出器の出力（`DinoExtractor(output=)`）は `CachedFeatureStore(output_mode=)` 経由で署名に入る。既定（concat）は文字列を変えず、既存のキャッシュ・モデルを無効にしない。まだ設定（config.toml）・API には出していない（V2 の結果次第） |
 | 実装を差し替える | `main.build_container()`（実物）と、必要なら `build_fake_container()` | ルーターが要求ごとに組み立てるサービス（TD）と、Container の実体が同じ DB を見ること |
 | API の変更をフロントに反映する | `cd frontend && npm run gen:api` → `npm run typecheck` → `src/mocks/state.ts` のモック応答 | モックと実 API の両方で確かめる |
 | テーブルを足す | 自トラックの番号帯で `migrations/NNN_<トラック>_*.sql` を追加 | 適用済みのファイルは書き換えない |
@@ -138,6 +144,7 @@
 | テスト | 守るもの |
 |---|---|
 | `tests/unit/t0/test_contracts_smoke.py` | フェイク構成で全 API が応答する、エラー形式 `{code, message}`、マイグレーションの順序と冪等性 |
+| `tests/unit/td/test_maintenance.py` | 掃除の対象と残すもの（受信箱・直近の操作のサムネイル、新しいジョブ、images の既定）、`--dry-run`、data_dir 外・リンクを消さない |
 | `tests/unit/ta/test_config.py` | config.toml のコメント保持、手編集の反映、不正時の起動停止、.bak、PUT の検証、設定 API からの除外の変更と拒否（隠しフォルダ・temp） |
 | `tests/unit/ta/test_paths.py` | `..`・絶対パス・Windows 形式による脱出の拒否、正解ルートの外を指すリンクを通す（temp・上位を指すリンクと temp 側のリンクは拒否）、フォルダ名の検証 |
 | `tests/unit/ta/test_jobs.py` | 直列実行、失敗の記録、再起動時の後始末、重複投入、速度・残り時間（立ち上がりとキャッシュ済みを除く）、中止（実行中・待機中・終了後） |
@@ -148,20 +155,23 @@
 | `tests/unit/td/test_files_safety.py` | 上書きしない・連番、範囲外の保存先の拒否、別ドライブ移動、取り消しの正常系と失敗系、削除箇所が1つだけであること、リンク先のフォルダへの保存と取り消し（学習にリンク名で1回だけ出て再ハッシュしない）、temp を指すリンクへの保存の拒否 |
 | `tests/unit/td/test_library.py` | 走査（多階層・壊れた画像・隠しファイル・日本語名）、除外の継承、該当なし保存先の除外、保存した画像が次の学習用サンプルに入る、中断した走査のハッシュが残る、同時の走査で二重に計算しない、ツリー・要約がファイルを開かずロックで待たない、phase=scan の進捗、正解ルートを切り替えて戻してもハッシュを再計算しない、除外フォルダの中身を学習の走査で読まない（ツリーには出る）、走査の進捗（一覧作成 → ハッシュ計算、最後に done == total、計算済み・失敗・バイト数）、正解ルートの外を指すリンクを辿る（同じ先・上位・temp・中を指すリンクは辿らない） |
 | `tests/unit/td/test_inbox_images.py` | アップロード（連番・形式不一致・上限超過）、一覧の絞り込み、サムネイル |
-| `tests/unit/tc/test_tc.py` | 合成データでの正解率、サブフォルダが独立した候補になる、少数クラスの k 近傍法、unknown・mixed、再現性、版管理 |
+| `tests/unit/td/test_library_thumb.py` | 正解ルートのサムネイル API：学習対象だけ返す、ルート外・直下・隠し・除外・消えた画像は 404、移動後は新しい場所で返す |
+| `tests/unit/tc/test_tc.py` | 合成データでの正解率、cv_results.json の保存と `cv-results` API（絞り込み・並び順・ページング・古い版）、サブフォルダが独立した候補になる、少数クラスの k 近傍法、unknown・mixed、再現性、版管理 |
 | `tests/integration/test_pipeline_e2e.py` | 除外 → 学習 → アップロード → 分類 → 保存 → 再学習、キャッシュの再利用、stale と再分類、版の切り替え、取り消し後の再分類、設定変更で使用不可、MODEL_NOT_READY、応答の型、学習ジョブの進捗が scan → extract の順で内訳が合う、実行中のジョブの一覧 API、ハッシュ計算中の中止で計算済みのハッシュが残り版を作らず、モデルを外す |
-| `frontend/src/**/*.test.ts(x)` | 設定画面の対象外フォルダ欄の追加・削除、進捗の内訳の表示文、ツリーのチェック連動、選択状態、キー割り当て、グリッド移動、保留率の目安、設定エラーの分解、画像の URL が中身のハッシュで変わる、保存先選択のツリーの開閉（▶ で保存しない、→ ← の開閉と親への移動、第1候補の祖先を開く、検索で閉じたフォルダも出る）、学習警告の集約 |
+| `frontend/src/**/*.test.ts(x)` | 混同行列のセル選択（画像一覧・古い版の案内・見つからない・0 件のセル）、設定画面の対象外フォルダ欄の追加・削除、進捗の内訳の表示文、ツリーのチェック連動、ライブラリ読込み中の不定進捗と経過秒、選択状態、キー割り当て、グリッド移動、保留率の目安、設定エラーの分解、画像の URL が中身のハッシュで変わる、保存先選択のツリーの開閉（▶ で保存しない、→ ← の開閉と親への移動、第1候補の祖先を開く、検索で閉じたフォルダも出る）、学習警告の集約 |
 | `frontend/e2e/flow.spec.ts` | 除外設定 → 学習 → アップロード → 分類 → 保存 → 取り消し（モック） |
 | `frontend/e2e-real/flow.spec.ts` | 実バックエンドで、上の流れに加えて該当なし保存と取り消し、ファイルが実際に移動・復元されること |
 | `frontend/e2e-real/persist.spec.ts` | バックエンドの再起動後も配色・除外・該当なし保存先が config.toml に残り、`/` の静的配信で画面に反映される |
-| `tests/unit/ta/test_app.py` | SSE の途中接続と終了、エラー形式、開発時 CORS と静的配信 |
+| `tests/unit/ta/test_app.py` | SSE の途中接続と終了、エラー形式、開発時 CORS と静的配信、Host/Origin 検証 |
 
 ## 8. 落とし穴
 
+- Host/Origin 検証（`app/security.py`）は最外殻ミドルウェア。Vite プロキシは `changeOrigin: false` で Host を `localhost:5173` のまま転送するため、開発時は DEV_ORIGINS の host:port も許可する。Origin 無しの要求（curl・TestClient）は通す。TestClient 既定の `testserver` は常に許可
 - `ModelStore.list` は組み込みの `list` と名前が衝突するため、型注釈は `builtins.list` を使う
 - ルーターは `APIRouter(prefix="/api", generate_unique_id_function=unique_id)` で作る。operationId が関数名になり、フロントの生成型名に使われるため、関数名を変えるとフロントが壊れる
 - torch と transformers は依存グループ `ml`。関数の中で遅延 import し、GPU のない CI（`uv sync --no-group ml`）でも単体テストが通るようにする
 - `docs/samples/` は手書きではなく `collect_samples()` が実際の応答から作る。API を変えたら再生成する
+- 分類結果の内訳（`Candidate.score1/score2/stage2_method`、`Prediction.detail`）は `rank_destinations` と `SklearnPredictor.predict` が返し、`predictions.detail` 列（510 番）と候補 JSON に保存する。追加項目は既定 None で、古い行・古い `model.joblib` を読める。`ClassifierArtifact.ref_sha/ref_dest`（ref の行→画像・振り分け先）がない古い版では「似ている学習画像」が空になる。学習画像のサムネイルは `GET /api/library-images/{sha256}/thumb`（`LibraryStore.locate_training_image` が images テーブルから、除外・隠し・未知フォルダ以外の現在地を引く。分類の「似ている学習画像」と CV 結果で共用）
 - `FakePredictionStore` は Reader と Writer を兼ねる。同じ実体を Container の両方に入れる
 - `PUT /api/settings` の本文は `SettingsBody`（`settings` で包まない）。応答は `{settings, config_path, warnings, requires_reextract}`
 
@@ -172,6 +182,8 @@
 - PUT で存在しないフォルダを拒否するのは、値が変わった項目だけ（`_path_warnings(body, only=changed)`）。変わっていない項目の不在は warnings で返す（初回起動で既定の正解ルート・temp がなくても、他の項目を保存できるように）
 - INVALID_SETTINGS の message と warnings は、要素ごとに `[section.key]` を先頭に付け、`; ` で区切る。フロントの `features/settings/issues.ts` の `parseIssues` がこれを分解し、該当する欄の下に出す。形式を変えると欄の下に出なくなる
 - 学習の警告（`TrainWarning`）は画面で種類・フォルダごとに集約する（`features/training/WarningSummary.tsx`）。学習器（`ml/trainer.py` の `_prepare`）の英語メッセージは `describe` の正規表現で日本語に置き換えるため、文言を変えたら両方を直す（合わないと英語のまま出る）
+- 評価結果の分類対象表は `features/training/TargetTable.tsx`。`targetRows.ts` が `stage1.per_target` に `stage2`・`class_counts` を結合する。古い版の `meta.json` には両方無いことがあるので null 前提で扱う。少数印の `min_class_size` は現在の設定値で、学習時の値ではない
+- しきい値カード（`TrainingPage.tsx` の `Thresholds`）は `metrics.cv_scores` を `training/histogram.ts`（純粋関数）で集計し `ThresholdChart.tsx`（SVG）に描く。保留判定は `holdRate` と同じ「値 < しきい値」で揃える。`unknown_detection` の検出率は学習時のしきい値で計算済みの値で、スライダーには追従しない（画面に注記）
 - テストで `ConfigSettings` を使うときは `check_interval=0` にする（既定は stat を 1 秒間隔に間引くため、直後の手編集が見えない）
 - `LocalPathGuard` は Linux 上でも Windows 形式（`C:\`、`\\server`、バックスラッシュ）と `..` を含む成分を拒否し、resolve 後に root 配下かを確かめる。`FakePathGuard` はフォルダ名を strip して返すが、実物は前後の空白を INVALID_NAME で拒否する
 - 静的配信は `frontend/dist/index.html` があるときだけ有効。`/api/*` の未知のパスは JSON の NOT_FOUND を返す
@@ -187,7 +199,8 @@
 - 特徴に NaN・Inf がある画像は `failures` に入れ、キャッシュに書かない。推論の方法を変えたら `PREPROCESS_VERSION` を上げる（2 で bf16 に変更）
 - モデルの識別子は `features.model_identity(settings)` の1か所で決める。`model_path` があれば `local:<絶対パス>`、なければ `model_id`。署名・キャッシュ鍵・抽出器の作り直しの判定はすべてこれを使う。フォルダを移動すると別モデル扱いになる
 - `model_path` のフォルダの `preprocessor_config.json` は JSON を直接読む（最小の設定ファイルでは `AutoImageProcessor` が失敗するため）。ファイルがなければ ImageNet の値を使う
-- `prune` コマンドの `--model-id` には識別子を渡す（`model_path` 使用時は `local:<絶対パス>`）。通常の ID を渡すと、パス指定のキャッシュがすべて未使用として消える（特徴は作り直せるが時間がかかる）
+- 掃除は `python -m app.maintenance prune` に一本化（thumbs・`models/_tmp`・jobs・images・features）。モデル識別子は config.toml から `model_identity` で読むため手入力は不要。直接 `app.ml.features prune --model-id` を使う場合は識別子を渡す（`model_path` 使用時は `local:<絶対パス>`）。通常の ID を渡すと、パス指定のキャッシュがすべて未使用として消える
+- 掃除はサーバー停止中に実行する（実行中の `fit` の一時フォルダやサムネイルを消す恐れがある）。images の行は既定では消さない（正解ルートを戻したときの再ハッシュを避ける）。`--images-outside-root` を付けたときだけ正解ルート外の行を消す
 
 - ユーザーのファイルを消すのは `fsops.remove_file_safely` だけ（自分で予約したファイルの片付けと、別ドライブ移動で元と複製の sha256 が一致した場合の元ファイル）。移動は `move_without_overwrite` に集約。削除を足すと `test_only_one_function_deletes_files`（ast による静的検査）が落ちる
 - 保存先の名前は O_EXCL で予約してから使う。「存在確認してから作る」書き方に変えない（競合で上書きが起きる）
@@ -204,7 +217,7 @@
 - フォルダ作成は親が無ければ NOT_FOUND（上位を作らない）
 - 走査は2種類。軽い走査（`scan()`。ツリー・`summary`）はフォルダを `WALK_WORKERS` 本で並列に列挙するだけで、ファイルを開かず stat もしない（9P 越しの E: で 9.6 万枚が stat ありで 98 秒、なしで 15 秒、8 並列で 4 秒）。sha256 は images テーブルの値をパスで引く。重い走査（`scan(hash_missing=True)`。`training_samples` だけ）は stat して未計算・変更済みの画像のハッシュを計算する（初回は大きなライブラリで数十分）。重い走査は除外フォルダと正解ルート内の該当なし保存先に入らない（`_walk(skip=...)`。ファイルを読まない）。軽い走査は除外フォルダも列挙する（ツリーで除外を外せるように）。HTTP 要求の中で重い走査を呼ばない
 - 特徴抽出の進捗の done は、キャッシュ済みの画像のぶんだけ最初に一気に進む（仕様）。残り時間は内訳の todo（計算が必要な枚数）と直近の速度から出すので、キャッシュ済みは入らない
-- フロントのジョブ ID は Zustand（メモリ）にだけ持つ。再読み込み後は `useResumeJobs` が `GET /api/jobs` から取り直す。終わったジョブは返らないので、再読み込みのあいだに終わった学習の完了トーストは出ない
+- フロントのジョブ ID は Zustand（メモリ）にだけ持つ。再読み込み後は `useResumeJobs` が `GET /api/jobs` から取り直す。終わったジョブは `GET /api/jobs/latest?kind=` で取り、表示済みかどうかは `jobs.seen_at`（サーバー側。localStorage には持たない）で判定する。`useJob` が画面で終了を見たときも `seen` を付けるので、同じトーストが再読み込みで二度出ない。サーバー再起動による中断（`interrupted by server restart`）も `failed` の終了ジョブとして同じ場所に出る。モックは `?mock_finished=1` で未表示の終了ジョブを持って起動する
 - 中止以外の終わり方（成功・失敗）ではモデルを GPU に残す（次の分類を速くするため）。VRAM を返すのは中止したときと、モデル識別子が変わったときだけ
 - 進捗の報告から `AppError(JOB_CANCELLED)` が送出される。`on_progress` の呼び出しを広い `except Exception` で囲まない（中止が握りつぶされる）。後始末が要る場所は送出の前に書き込む（`_hash_scan` は報告で例外が出たら計算済みのハッシュを書いてから送出し直す）
 - `ProgressFn` の引数は位置専用の Protocol。ラッパーを書くときは4番目の `detail` を受けて渡す（3引数の関数を渡すと、内訳を送る側で TypeError になる。mypy は app だけを見るので、テストのラムダは `lambda *a:` などにする）
@@ -217,7 +230,7 @@
 - `Settings.second_stage` は学習時にも効く。無効で学習した版は、あとで有効にしても第2段を使えない（再学習が必要）
 - τ1・τ2 の自動値は交差検証の下位 5% 点なので、学習済みの分類対象の画像も数 % は unknown になる（仕様どおり）
 - `ModelStore.current()` は使用不可になった版も返す。使う側は `is_usable` で確かめる。版番号は再利用しない。古い版は直近 5 件を残し、使用中の版は消さない
-- `fit` の一時フォルダ（`data_dir/models/_tmp/`）は save しなければ残る（掃除は未実装）
+- `fit` の一時フォルダ（`data_dir/models/_tmp/`）は save しなければ残る。起動時（`create_app` の lifespan）と `app.maintenance prune` で空にする。data_dir 内の削除は `maintenance._delete_in` の1か所（ユーザーのファイルを消す `remove_file_safely` とは別。data_dir の外・リンクは消さない）
 
 - 特徴キャッシュと分類器の署名は `params`（長辺・重なり・短辺下限）まで含む。長辺上限などを変えると既存の版は使用不可になり、分類は MODEL_NOT_READY になる（再学習が必要）
 - `invalidate_all` は「受信箱にない項目の結果を消す → 残りを stale → reset_predictions」の順。保存 → 再学習 → 取り消しのあと再分類の対象に戻すために必要
@@ -242,6 +255,7 @@
 - 起動：`cd backend && uv run dino-separator`（config.toml は `DINO_SEPARATOR_CONFIG` か起動フォルダ直下）。GPU なしの確認は `DINO_SEPARATOR_FAKE_FEATURES=1` を付ける
 - フロントの検査：`cd frontend && npm run lint && npm run typecheck && npm test && npm run build`、E2E は `npm run test:e2e`（モック）と `npm run test:e2e:real`（実バックエンド）
 - `openapi.json` とサンプルの再生成：`cd backend && uv run python -m app.export_openapi`（一時フォルダ内で完結する）
+- CI（`.github/workflows/`）：`backend.yml` は ruff・mypy・pytest の後に `export_openapi` を実行し、`git diff --exit-code -- openapi.json docs/samples` で再生成漏れを検出する。`frontend.yml`（`frontend/**` と `backend/openapi.json` の変更で起動）は lint・typecheck・test・build、`gen:api` 後の `schema.d.ts` 差分検査、モック E2E（`test:e2e`）を実行する。`contracts/api_models.py` を変えたら `export_openapi` → `npm run gen:api` を実行して生成物を同じコミットに含める。サンプルの ID は連番、小数秒つき時刻は固定値に置換して出力が実行ごとに変わらないようにしている（`_stabilize`）
 
 ## 10. 更新ルール
 

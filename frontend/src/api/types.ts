@@ -10,6 +10,7 @@ export type LibraryTree = S['LibraryTreeResponse'];
 export type InboxItem = S['InboxItem'];
 export type InboxList = S['InboxListResponse'];
 export type Candidate = S['CandidateOut'];
+export type PredictionDetail = S['PredictionDetailOut'];
 export type ItemAction = S['ItemAction'];
 export type ItemActionResult = S['ItemActionResult'];
 export type UploadResult = S['UploadResult'];
@@ -19,6 +20,8 @@ export type ModelSummary = S['ModelSummary'];
 export type ModelDetail = S['ModelDetail'];
 export type TrainSummary = S['TrainSummary'];
 export type TrainMetrics = S['TrainMetrics'];
+export type CvResultsPage = S['CvResultsPage'];
+export type CvResultItem = S['CvResultItem'];
 export type UndoResponse = S['UndoResponse'];
 
 export type ItemStatus = InboxItem['status'];

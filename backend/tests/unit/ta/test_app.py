@@ -102,6 +102,61 @@ def test_cors_and_static(
     c = TestClient(create_app(container, static_dir=dist))
     h = c.get("/api/settings", headers=origin).headers
     assert h["access-control-allow-origin"] == "http://localhost:5173"
-    assert "access-control-allow-origin" not in c.get(
-        "/api/settings", headers={"Origin": "http://evil.example"}
-    ).headers
+    assert (
+        "access-control-allow-origin"
+        not in c.get("/api/settings", headers={"Origin": "http://evil.example"}).headers
+    )
+
+
+def test_host_and_origin_guard(
+    container: Container, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "index.html").write_text("<html>spa</html>")
+    monkeypatch.delenv("DINO_SEPARATOR_DEV", raising=False)
+    monkeypatch.setenv("DINO_SEPARATOR_PORT", "8765")
+    c = TestClient(create_app(container, static_dir=dist), base_url="http://127.0.0.1:8765")
+    # Host: 想定外（DNS リバインディング）は GET・静的配信も 403
+    assert c.get("/api/settings", headers={"Host": "evil.example:8765"}).status_code == 403
+    assert c.get("/", headers={"Host": "evil.example"}).status_code == 403
+    assert c.get("/api/settings", headers={"Host": "127.0.0.1:9999"}).status_code == 403
+    assert c.get("/api/settings", headers={"Host": "localhost:8765"}).status_code == 200
+    # Origin: 状態変更要求は自分自身以外を拒否、Origin 無しと GET は通す
+    for bad in ("http://evil.example", "null", "http://localhost:5173"):
+        r = c.post("/api/inbox/rescan", headers={"Origin": bad})
+        assert r.status_code == 403 and r.json()["code"] == "FORBIDDEN"
+    assert c.get("/api/settings", headers={"Origin": "http://evil.example"}).status_code == 200
+    assert (
+        c.post("/api/inbox/rescan", headers={"Origin": "http://127.0.0.1:8765"}).status_code != 403
+    )
+    assert c.post("/api/inbox/rescan").status_code != 403
+    # 開発時は Vite 経由（Host・Origin とも localhost:5173）を許可
+    monkeypatch.setenv("DINO_SEPARATOR_DEV", "1")
+    d = TestClient(create_app(container, static_dir=dist), base_url="http://localhost:5173")
+    vite = {"Origin": "http://localhost:5173"}
+    assert d.post("/api/inbox/rescan", headers=vite).status_code != 403
+    assert d.post("/api/inbox/rescan", headers={"Origin": "http://evil.example"}).status_code == 403
+    # ポート変更に追従
+    monkeypatch.setenv("DINO_SEPARATOR_PORT", "9000")
+    monkeypatch.delenv("DINO_SEPARATOR_DEV")
+    p = TestClient(create_app(container, static_dir=dist), base_url="http://127.0.0.1:9000")
+    assert p.get("/api/settings").status_code == 200
+    assert p.get("/api/settings", headers={"Host": "127.0.0.1:8765"}).status_code == 403
+
+
+def test_latest_finished_job_api(container: Container) -> None:
+    client = TestClient(create_app(container, static_dir=Path("/nonexistent")))
+    assert client.get("/api/jobs/latest", params={"kind": "train"}).json() is None
+    assert client.get("/api/jobs/latest").status_code == 422  # kind は必須
+    runner = container.job_runner
+    jid = runner.submit("train", lambda _: {"n_failed": 1, "failures": [{"path": "a.png", "reason": "bad"}]})
+    for _ in range(300):
+        if runner.get(jid).state == "succeeded":  # type: ignore[union-attr]
+            break
+        threading.Event().wait(0.01)
+    body = client.get("/api/jobs/latest", params={"kind": "train"}).json()
+    assert body["id"] == jid and body["seen"] is False and body["result"]["n_failed"] == 1
+    assert client.post(f"/api/jobs/{jid}/seen").json()["seen"] is True
+    assert client.get("/api/jobs/latest", params={"kind": "train"}).json()["seen"] is True
+    assert client.post("/api/jobs/none/seen").status_code == 404

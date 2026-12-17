@@ -1,0 +1,23 @@
+{
+  "id": "job_0001",
+  "kind": "train",
+  "state": "succeeded",
+  "progress": {
+    "done": 1,
+    "total": 1,
+    "phase": "evaluate",
+    "detail": null
+  },
+  "cancel_requested": false,
+  "error": null,
+  "result": {
+    "model_version": 2,
+    "n_images": 9,
+    "n_failed": 0,
+    "failures": []
+  },
+  "seen": true,
+  "created_at": "2026-01-01T00:00:00Z",
+  "started_at": "2026-01-01T00:00:00Z",
+  "finished_at": "2026-01-01T00:00:00Z"
+}

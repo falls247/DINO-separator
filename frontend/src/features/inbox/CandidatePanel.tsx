@@ -1,6 +1,8 @@
 import { Link } from 'react-router-dom';
 import type { InboxItem } from '../../api/types';
+import { libraryThumbUrl } from '../../api/client';
 import { Badge, Button } from '../../components/ui';
+import { breakdownText, tileSummary, unknownReasons } from './explain';
 
 export interface PanelActions {
   save: (index: number) => void;
@@ -16,6 +18,10 @@ export function CandidatePanel({ item, count, unknownConfigured, actions }: { it
   const isUnknown = flags.includes('unknown');
   const isMixed = flags.includes('mixed');
   const isHeld = item.status === 'held';
+  const detail = item.detail ?? null;
+  const reasons = detail && isUnknown ? unknownReasons(detail) : [];
+  const tiles = detail && isMixed ? tileSummary(detail) : [];
+  const neighbors = detail?.neighbors ?? [];
 
   const unknownBtn = (
     <div>
@@ -33,10 +39,14 @@ export function CandidatePanel({ item, count, unknownConfigured, actions }: { it
   return (
     <div className="space-y-2.5">
       {isUnknown && (
-        <div className="rounded-md border border-warn bg-warn-soft px-2.5 py-1.5 text-xs text-warn">どの分類対象にも当てはまらない可能性がある。該当なしフォルダへ移す、または候補から選ぶ。</div>
+        <div className="rounded-md border border-warn bg-warn-soft px-2.5 py-1.5 text-xs text-warn">どの分類対象にも当てはまらない可能性がある。該当なしフォルダへ移す、または候補から選ぶ。
+          {reasons.length > 0 && <ul className="mt-1 list-disc pl-4">{reasons.map((r) => <li key={r}>{r}</li>)}</ul>}
+        </div>
       )}
       {isMixed && (
-        <div className="rounded-md border border-mixed bg-mixed-soft px-2.5 py-1.5 text-xs text-mixed">複数の分類対象が混ざっている疑い。分類対象が異なる候補から1つ選ぶ。</div>
+        <div className="rounded-md border border-mixed bg-mixed-soft px-2.5 py-1.5 text-xs text-mixed">複数の分類対象が混ざっている疑い。分類対象が異なる候補から1つ選ぶ。
+          {tiles.length > 0 && <p className="mt-1">タイルの第1候補: {tiles.map((t) => `${t.target}（${t.count}）`).join('、')}</p>}
+        </div>
       )}
       {isUnknown && unknownBtn}
       {cands.length === 0 ? (
@@ -50,12 +60,27 @@ export function CandidatePanel({ item, count, unknownConfigured, actions }: { it
                 <span className="min-w-0 flex-1">
                   <span className="block truncate font-medium" title={c.path}>{c.path}</span>
                   {isMixed && <Badge tone="mixed">{c.target}</Badge>}
+                  {breakdownText(c) && <span className="block truncate text-[11px] text-muted" title={breakdownText(c) ?? undefined}>{breakdownText(c)}</span>}
                 </span>
                 <span className="font-bold tnum">{(c.score * 100).toFixed(1)}%</span>
               </button>
             </li>
           ))}
         </ol>
+      )}
+      {neighbors.length > 0 && (
+        <section aria-label="似ている学習画像">
+          <h3 className="mb-1 text-xs font-medium text-muted">似ている学習画像</h3>
+          <ul className="grid grid-cols-5 gap-1">
+            {neighbors.slice(0, 5).map((n) => (
+              <li key={n.sha256} className="min-w-0" title={`${n.dest}（類似度 ${n.similarity.toFixed(3)}）`}>
+                <img src={libraryThumbUrl(n.sha256)} alt={n.dest} loading="lazy" className="aspect-square w-full rounded border border-border object-cover" />
+                <span className="block truncate text-[10px] text-muted">{n.dest}</span>
+                <span className="block text-[10px] tnum">{n.similarity.toFixed(3)}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
       )}
       <Button className="w-full" onClick={actions.openPicker}>
         その他のフォルダを選ぶ… <kbd>F</kbd>

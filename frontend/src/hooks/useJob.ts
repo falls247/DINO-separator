@@ -1,5 +1,7 @@
+import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api/client';
+import { qk } from '../api/queries';
 import { isTerminal, type Job } from '../api/types';
 
 /**
@@ -8,6 +10,7 @@ import { isTerminal, type Job } from '../api/types';
  */
 export function useJob(jobId: string | null, onDone?: (job: Job) => void): { job: Job | null; via: 'sse' | 'poll' | null } {
   const [state, setState] = useState<{ id: string | null; job: Job | null; via: 'sse' | 'poll' | null }>({ id: null, job: null, via: null });
+  const qc = useQueryClient();
   const doneRef = useRef(onDone);
   useEffect(() => {
     doneRef.current = onDone;
@@ -27,6 +30,11 @@ export function useJob(jobId: string | null, onDone?: (job: Job) => void): { job
         finished = true;
         es?.close();
         doneRef.current?.(job);
+        // 画面で終了を見たので表示済みにする（次の起動時に同じ完了トーストを出さない）
+        if (job.kind === 'train' || job.kind === 'classify') {
+          const kind = job.kind;
+          void api.markJobSeen(job.id).catch(() => undefined).finally(() => void qc.invalidateQueries({ queryKey: qk.latestJob(kind) }));
+        }
       }
     };
 
@@ -64,7 +72,7 @@ export function useJob(jobId: string | null, onDone?: (job: Job) => void): { job
       es?.close();
       if (timer) clearTimeout(timer);
     };
-  }, [jobId]);
+  }, [jobId, qc]);
 
   return state.id === jobId ? { job: state.job, via: state.via } : { job: null, via: null };
 }

@@ -18,15 +18,24 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import BinaryIO
 
-from app.contracts.api_models import CandidateOut, InboxCounts, InboxItem, SortKey
+from app.contracts.api_models import (
+    CandidateOut,
+    InboxCounts,
+    InboxItem,
+    NeighborOut,
+    PredictionDetailOut,
+    SortKey,
+    TileTargetOut,
+)
 from app.contracts.errors import AppError
 from app.contracts.interfaces import PathGuard, PredictionReader, Settings
-from app.contracts.types import ImageRef, Prediction
+from app.contracts.types import ImageRef, Prediction, PredictionDetail
 from app.store.db import Database
 from app.store.fsops import (
     CHUNK,
     FILE_LOCK,
     FORMAT_BY_EXT,
+    ImageHeader,
     has_image_ext,
     is_hidden,
     open_reserved,
@@ -110,11 +119,27 @@ class InboxStore:
                 st = regular_stat(temp / name)
                 if st is not None:
                     found[str(temp / name)] = st
+            # ヘッダー読み込みとハッシュ計算はトランザクションの外で行う（大量の画像でも書き込みを止めない）
+            with self._db.connect() as conn:
+                snapshot = {
+                    r["path"]: (r["size_bytes"], r["mtime_ns"])
+                    for r in conn.execute(
+                        "SELECT path, size_bytes, mtime_ns FROM inbox_items WHERE moved = 0"
+                    )
+                }
+            computed: dict[tuple[str, int, int], tuple[ImageHeader, str] | None] = {}
+            for path, st in found.items():
+                if snapshot.get(path) == (st.st_size, st.st_mtime_ns):
+                    continue
+                try:
+                    header = read_image_header(Path(path))
+                    computed[(path, st.st_size, st.st_mtime_ns)] = (header, sha256_file(Path(path)))
+                except (ValueError, OSError):
+                    computed[(path, st.st_size, st.st_mtime_ns)] = None
             added = removed = 0
             with self._db.transaction() as conn:
                 rows = {
-                    r["path"]: r
-                    for r in conn.execute("SELECT * FROM inbox_items WHERE moved = 0")
+                    r["path"]: r for r in conn.execute("SELECT * FROM inbox_items WHERE moved = 0")
                 }
                 for path, row in rows.items():
                     if path not in found:
@@ -128,14 +153,16 @@ class InboxStore:
                         and row["mtime_ns"] == st.st_mtime_ns
                     ):
                         continue
-                    try:
-                        header = read_image_header(Path(path))
-                        sha = sha256_file(Path(path))
-                    except (ValueError, OSError):
+                    key = (path, st.st_size, st.st_mtime_ns)
+                    if key not in computed:
+                        continue  # 計算後に行が変わった。次の同期で扱う
+                    result = computed[key]
+                    if result is None:
                         if row is not None:  # 壊れたファイルは一覧から外す
                             conn.execute("DELETE FROM inbox_items WHERE id = ?", (row["id"],))
                             removed += 1
                         continue
+                    header, sha = result
                     if row is None:
                         conn.execute(
                             "INSERT INTO inbox_items(id, path, filename, sha256, size_bytes, "
@@ -321,7 +348,9 @@ class InboxStore:
 
         selected.sort(key=lambda t: (t[0]["filename"].casefold(), t[0]["id"]))
         if q.sort in ("filename_asc", "filename_desc"):
-            selected.sort(key=lambda t: t[0]["filename"].casefold(), reverse=q.sort.endswith("desc"))
+            selected.sort(
+                key=lambda t: t[0]["filename"].casefold(), reverse=q.sort.endswith("desc")
+            )
         else:  # スコアのない項目は昇順・降順どちらでも末尾
             scored = [t for t in selected if t[1] is not None]
             unscored = [t for t in selected if t[1] is None]
@@ -349,11 +378,32 @@ def _to_item(r: sqlite3.Row, p: Prediction | None) -> InboxItem:
             "hold_reason": r["hold_reason"],
             "flags": sorted(f for f in (p.flags if p else ()) if f in KNOWN_FLAGS),
             "candidates": [
-                CandidateOut(path=c.path, target=c.target, score=c.score)
+                CandidateOut(
+                    path=c.path,
+                    target=c.target,
+                    score=c.score,
+                    score1=c.score1,
+                    score2=c.score2,
+                    stage2_method=c.stage2_method,
+                )
                 for c in (p.candidates if p else [])
             ],
+            "detail": _detail_out(p.detail) if p and p.detail else None,
             "model_version": p.model_version if p else None,
             "stale": p.stale if p else False,
             "added_at": r["added_at"],
         }
+    )
+
+
+def _detail_out(d: PredictionDetail) -> PredictionDetailOut:
+    return PredictionDetailOut(
+        max_prob=d.max_prob,
+        max_sim=d.max_sim,
+        tau1=d.tau1,
+        tau2=d.tau2,
+        tile_targets=[TileTargetOut(target=t, prob=p) for t, p in d.tile_targets],
+        neighbors=[
+            NeighborOut(sha256=n.sha256, dest=n.dest, similarity=n.similarity) for n in d.neighbors
+        ],
     )

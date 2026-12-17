@@ -227,3 +227,84 @@ def test_models_api(store_env) -> None:  # type: ignore[no-untyped-def]
     assert r.status_code == 200 and r.json()["active"] is True and calls == [1]
     sig[0] = FeatureSignature("x", 1)
     assert c.post("/api/models/1/activate").status_code == 409
+
+
+def test_candidate_breakdown_and_neighbors(settings: FakeSettings, data) -> None:  # type: ignore[no-untyped-def]
+    import joblib
+
+    samples, feats, fs = data
+    bundle = SklearnTrainer(settings).fit(samples, feats, SIG)
+    pred = SklearnPredictor(settings)
+    p = pred.predict(fresh(fs, "A/x"), bundle, 5)
+    for c in p.candidates:  # score = 第1段 × 第2段（第2段なしは第1段のみ）
+        assert c.score1 is not None and c.stage2_method in ("logreg", "knn", "none")
+        assert c.score == pytest.approx(c.score1 * (c.score2 if c.score2 is not None else 1.0))
+    assert {c.stage2_method for c in p.candidates if c.target == "A"} == {"logreg"}
+    d = p.detail
+    assert d is not None and d.tau1 == bundle.thresholds["tau1"]
+    assert d.max_prob == pytest.approx(max(c.score1 for c in p.candidates if c.score1))
+    # 似ている学習画像：最大 5 枚、類似度の降順、sha と振り分け先が学習データと一致
+    by_sha = {s.ref.sha256: s.dest_path for s in samples}
+    assert len(d.neighbors) == 5
+    sims = [n.similarity for n in d.neighbors]
+    assert sims == sorted(sims, reverse=True) and sims[0] == pytest.approx(d.max_sim, abs=1e-3)
+    assert all(by_sha[n.sha256] == n.dest for n in d.neighbors)
+    # 行の対応がない古い版（ref_sha なし）でも分類でき、似ている学習画像だけ空になる
+    art = joblib.load(bundle.artifact_dir / "model.joblib")
+    del art.__dict__["ref_sha"], art.__dict__["ref_dest"]
+    joblib.dump(art, bundle.artifact_dir / "model.joblib")
+    old = SklearnPredictor(settings).predict(fresh(fs, "A/x"), bundle, 5)
+    assert old.detail is not None and old.detail.neighbors == []
+    assert [c.path for c in old.candidates] == [c.path for c in p.candidates]
+
+
+def test_detail_mixed_tile_targets(settings: FakeSettings, data) -> None:  # type: ignore[no-untyped-def]
+    samples, feats, fs = data
+    bundle = SklearnTrainer(settings).fit(samples, feats, SIG)
+    a, b = fresh(fs, "A"), fresh(fs, "B")
+    g = a.global_vec + b.global_vec
+    mixed = ImageFeatures(g / np.linalg.norm(g), np.stack([a.global_vec, b.global_vec]))
+    p = SklearnPredictor(settings).predict(mixed, bundle, 3)
+    assert "mixed" in p.flags and p.detail is not None
+    assert [t for t, _ in p.detail.tile_targets] == ["A", "B"]
+
+
+def test_cv_results_saved_and_served(store_env) -> None:  # type: ignore[no-untyped-def]
+    store, settings, _, bundle = store_env
+    m = TrainMetrics.model_validate(bundle.metrics)
+    assert (bundle.artifact_dir / "cv_results.json").is_file()
+    v1 = store.save(clone(settings, bundle))
+    assert (v1.artifact_dir / "cv_results.json").is_file()  # 版のフォルダに入る
+    # 古い版（cv_results.json なし）
+    old = clone(settings, bundle)
+    (old.artifact_dir / "cv_results.json").unlink()
+    store.save(old)
+
+    app = FastAPI()
+    app.include_router(models_api.router)
+    app.dependency_overrides[get_model_store] = lambda: store
+    app.dependency_overrides[get_prediction_writer] = lambda: None
+
+    @app.exception_handler(AppError)
+    def _h(_: Request, e: AppError) -> JSONResponse:
+        return JSONResponse({"code": e.code, "message": e.message}, status_code=e.status_code)
+
+    c = TestClient(app)
+    allr = c.get("/api/models/1/cv-results", params={"page_size": 200}).json()
+    assert allr["available"] and allr["total"] == m.n_samples
+    it = allr["items"][0]
+    assert len(it["sha256"]) == 64 and 1 <= len(it["candidates"]) <= 3
+    assert {"path", "truth_target", "truth_dest", "predicted_target", "max_prob", "max_sim"} <= it.keys()
+    # 対角は確率の低い順、非対角は高い順。件数は混同行列と一致する
+    labels, mat = m.stage1.confusion.labels, m.stage1.confusion.matrix
+    diag = c.get("/api/models/1/cv-results", params={"truth": "A", "predicted": "A"}).json()
+    assert diag["total"] == mat[labels.index("A")][labels.index("A")]
+    probs = [i["max_prob"] for i in diag["items"]]
+    assert probs == sorted(probs)
+    paged = c.get("/api/models/1/cv-results", params={"truth": "A", "page": 2, "page_size": 5}).json()
+    assert len(paged["items"]) == 5 and paged["total"] == 20
+    assert all(i["truth_target"] == "A" for i in paged["items"])
+    # 古い版は壊れず available=false、存在しない版は 404
+    gone = c.get("/api/models/2/cv-results").json()
+    assert gone["available"] is False and gone["items"] == [] and gone["total"] == 0
+    assert c.get("/api/models/9/cv-results").status_code == 404

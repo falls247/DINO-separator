@@ -33,7 +33,7 @@ from app.contracts.types import (
     ProgressDetail,
     ProgressFn,
 )
-from app.ml.extractor import DinoExtractor, Extractor, ExtractorOOM
+from app.ml.extractor import DEFAULT_OUTPUT, OUTPUT_MODES, DinoExtractor, Extractor, ExtractorOOM
 from app.ml.preprocess import build_views, load_image
 from app.store.db import Database
 
@@ -82,8 +82,13 @@ def model_identity(settings: Settings) -> str:
     return settings.model_id
 
 
-def _params(settings: Settings) -> str:
-    return f"{settings.long_side}:{settings.tile_overlap}:{settings.min_short_side}"
+def _params(settings: Settings, output: str = DEFAULT_OUTPUT) -> str:
+    """前処理パラメータの文字列（署名・キャッシュ鍵）。
+
+    既定の出力（連結）は従来と同じ文字列のままにし、既存のキャッシュ・学習済みモデルを無効にしない。
+    """
+    base = f"{settings.long_side}:{settings.tile_overlap}:{settings.min_short_side}"
+    return base if output == DEFAULT_OUTPUT else f"{base}:out={output}"
 
 
 def _key_hash(model_id: str, version: int, params: str) -> str:
@@ -103,11 +108,19 @@ class CachedFeatureStore:
         extractor: Extractor | None = None,
         extractor_factory: Callable[[str, Path | None], Extractor] | None = None,
         workers: int | None = None,
+        output_mode: str = DEFAULT_OUTPUT,
     ) -> None:
+        """output_mode: 抽出器の出力（cls / patch_mean / concat）。署名とキャッシュ鍵に入る。
+
+        extractor を注入する場合は、同じ出力の抽出器を渡すこと（ここでは切り替えない）。
+        """
+        if output_mode not in OUTPUT_MODES:
+            raise ValueError(f"unknown output mode: {output_mode!r} (choose from {OUTPUT_MODES})")
+        self._output_mode = output_mode
         self._settings = settings
         self._db = db
         self._injected = extractor
-        self._factory = extractor_factory or DinoExtractor
+        self._factory = extractor_factory or partial(DinoExtractor, output=output_mode)
         self._lazy: tuple[str, Extractor] | None = None  # (model_identity, 抽出器)
         self._lock = threading.Lock()
         self._batch_cap: int | None = None  # OOM で下げた上限。プロセス内で保持
@@ -116,7 +129,9 @@ class CachedFeatureStore:
     # --- FeatureStore ---
     def signature(self) -> FeatureSignature:
         return FeatureSignature(
-            model_identity(self._settings), PREPROCESS_VERSION, _params(self._settings)
+            model_identity(self._settings),
+            PREPROCESS_VERSION,
+            _params(self._settings, self._output_mode),
         )
 
     def has(self, sha256: str) -> bool:
@@ -137,7 +152,11 @@ class CachedFeatureStore:
 
     # --- 内部：キャッシュ ---
     def _key(self) -> tuple[str, int, str]:
-        return model_identity(self._settings), PREPROCESS_VERSION, _params(self._settings)
+        return (
+            model_identity(self._settings),
+            PREPROCESS_VERSION,
+            _params(self._settings, self._output_mode),
+        )
 
     def _rel_path(self, sha: str) -> str:
         return f"{FEATURES_DIR}/{_key_hash(*self._key())}/{sha}.npz"
@@ -341,12 +360,19 @@ class CachedFeatureStore:
         return FeatureResult(features=features, failures=failures)
 
 
+def _file_size(p: Path) -> int:
+    try:
+        return p.stat().st_size
+    except OSError:
+        return 0
+
+
 def prune(db: Database, data_dir: Path, keep_model_id: str, dry_run: bool = False) -> dict[str, int]:
     """現在の model_id・PREPROCESS_VERSION 以外の行と、索引にないファイル・一時ファイルを消す。
 
     前処理パラメータ（長辺など）は CLI からは分からないため、model_id と版だけで判定する。
     """
-    removed = {"rows": 0, "files": 0, "tmp": 0}
+    removed = {"rows": 0, "files": 0, "tmp": 0, "bytes": 0}
     root = data_dir / FEATURES_DIR
     with db.connect() as conn:
         rows = conn.execute("SELECT rowid, model_id, preprocess_version, rel_path FROM features").fetchall()
@@ -359,6 +385,7 @@ def prune(db: Database, data_dir: Path, keep_model_id: str, dry_run: bool = Fals
                 if not dry_run:
                     conn.execute("DELETE FROM features WHERE rowid=?", (r["rowid"],))
                     if stale:
+                        removed["bytes"] += _file_size(path)
                         path.unlink(missing_ok=True)
                         removed["files"] += 1
             else:
@@ -374,6 +401,7 @@ def prune(db: Database, data_dir: Path, keep_model_id: str, dry_run: bool = Fals
                 continue
             else:
                 removed["files"] += 1
+            removed["bytes"] += _file_size(p)
             if not dry_run:
                 p.unlink(missing_ok=True)
     return removed

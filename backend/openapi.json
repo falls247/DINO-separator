@@ -283,6 +283,204 @@
         }
       }
     },
+    "/api/jobs/latest": {
+      "get": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Read Latest Finished Job",
+        "description": "kind ごとの直近の終了ジョブ（成功・失敗・中止・再起動による中断）。なければ null。",
+        "operationId": "read_latest_finished_job",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "enum": [
+                "train",
+                "classify"
+              ],
+              "type": "string",
+              "title": "Kind"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/JobResponse"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Read Latest Finished Job"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "入力が不正、またはパスが範囲外",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "対象が存在しない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "状態が合わない（MODEL_NOT_READY、UNKNOWN_DEST_NOT_SET、UNDO_NOT_POSSIBLE）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "ファイルが大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "入力検証エラー（VALIDATION_ERROR）、学習データ不足（NOT_ENOUGH_DATA）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "想定外のエラー",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs/{job_id}/seen": {
+      "post": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Mark Job Seen",
+        "description": "終わったジョブの結果を表示済みにする（冪等）。実行中・待機中のジョブは変えない。",
+        "operationId": "mark_job_seen",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "入力が不正、またはパスが範囲外",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "対象が存在しない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "状態が合わない（MODEL_NOT_READY、UNKNOWN_DEST_NOT_SET、UNDO_NOT_POSSIBLE）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "ファイルが大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "入力検証エラー（VALIDATION_ERROR）、学習データ不足（NOT_ENOUGH_DATA）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "想定外のエラー",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/jobs/{job_id}": {
       "get": {
         "tags": [
@@ -666,6 +864,154 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ModelDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "入力が不正、またはパスが範囲外",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "対象が存在しない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "状態が合わない（MODEL_NOT_READY、UNKNOWN_DEST_NOT_SET、UNDO_NOT_POSSIBLE）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "ファイルが大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "入力検証エラー（VALIDATION_ERROR）、学習データ不足（NOT_ENOUGH_DATA）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "想定外のエラー",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/models/{version}/cv-results": {
+      "get": {
+        "tags": [
+          "models"
+        ],
+        "summary": "Read Cv Results",
+        "description": "交差検証の画像ごとの結果。truth・predicted は分類対象名（混同行列の行・列）で絞る。\n\n正解と予測が同じセル（対角）は最大確率の低い順、それ以外は高い順（確信して間違えたものから）。",
+        "operationId": "read_cv_results",
+        "parameters": [
+          {
+            "name": "version",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Version"
+            }
+          },
+          {
+            "name": "truth",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Truth"
+            }
+          },
+          {
+            "name": "predicted",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Predicted"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1,
+              "title": "Page"
+            }
+          },
+          {
+            "name": "page_size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Page Size"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CvResultsPage"
                 }
               }
             }
@@ -1851,6 +2197,96 @@
         }
       }
     },
+    "/api/library-images/{sha256}/thumb": {
+      "get": {
+        "tags": [
+          "images"
+        ],
+        "summary": "Read Library Thumbnail",
+        "description": "正解ルートの画像のサムネイル。場所は images テーブルから引く（パスは受け取らない）。",
+        "operationId": "read_library_thumbnail",
+        "parameters": [
+          {
+            "name": "sha256",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Sha256"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "画像",
+            "content": {
+              "image/webp": {},
+              "image/*": {}
+            }
+          },
+          "400": {
+            "description": "入力が不正、またはパスが範囲外",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "対象が存在しない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "状態が合わない（MODEL_NOT_READY、UNKNOWN_DEST_NOT_SET、UNDO_NOT_POSSIBLE）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "ファイルが大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "入力検証エラー（VALIDATION_ERROR）、学習データ不足（NOT_ENOUGH_DATA）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "想定外のエラー",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/images/{item_id}/full": {
       "get": {
         "tags": [
@@ -2227,6 +2663,44 @@
           "score": {
             "type": "number",
             "title": "Score"
+          },
+          "score1": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score1"
+          },
+          "score2": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score2"
+          },
+          "stage2_method": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "logreg",
+                  "knn",
+                  "none"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stage2 Method"
           }
         },
         "type": "object",
@@ -2406,6 +2880,122 @@
           "created"
         ],
         "title": "CreateFolderResponse"
+      },
+      "CvCandidate": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "target": {
+            "type": "string",
+            "title": "Target"
+          },
+          "score": {
+            "type": "number",
+            "title": "Score"
+          }
+        },
+        "type": "object",
+        "required": [
+          "path",
+          "target",
+          "score"
+        ],
+        "title": "CvCandidate"
+      },
+      "CvResultItem": {
+        "properties": {
+          "sha256": {
+            "type": "string",
+            "title": "Sha256"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "truth_target": {
+            "type": "string",
+            "title": "Truth Target"
+          },
+          "truth_dest": {
+            "type": "string",
+            "title": "Truth Dest"
+          },
+          "predicted_target": {
+            "type": "string",
+            "title": "Predicted Target"
+          },
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/CvCandidate"
+            },
+            "type": "array",
+            "title": "Candidates"
+          },
+          "max_prob": {
+            "type": "number",
+            "title": "Max Prob"
+          },
+          "max_sim": {
+            "type": "number",
+            "title": "Max Sim"
+          }
+        },
+        "type": "object",
+        "required": [
+          "sha256",
+          "path",
+          "truth_target",
+          "truth_dest",
+          "predicted_target",
+          "candidates",
+          "max_prob",
+          "max_sim"
+        ],
+        "title": "CvResultItem",
+        "description": "交差検証での1画像の結果（学習時の検証側の予測）。"
+      },
+      "CvResultsPage": {
+        "properties": {
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          },
+          "available": {
+            "type": "boolean",
+            "title": "Available"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "page": {
+            "type": "integer",
+            "title": "Page"
+          },
+          "page_size": {
+            "type": "integer",
+            "title": "Page Size"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CvResultItem"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "version",
+          "available",
+          "total",
+          "page",
+          "page_size",
+          "items"
+        ],
+        "title": "CvResultsPage"
       },
       "CvScores": {
         "properties": {
@@ -2636,6 +3226,16 @@
             },
             "type": "array",
             "title": "Candidates"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PredictionDetailOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "model_version": {
             "anyOf": [
@@ -3081,6 +3681,11 @@
             ],
             "title": "Result"
           },
+          "seen": {
+            "type": "boolean",
+            "title": "Seen",
+            "default": false
+          },
           "created_at": {
             "anyOf": [
               {
@@ -3343,6 +3948,30 @@
         ],
         "title": "ModelSummary"
       },
+      "NeighborOut": {
+        "properties": {
+          "sha256": {
+            "type": "string",
+            "title": "Sha256"
+          },
+          "dest": {
+            "type": "string",
+            "title": "Dest"
+          },
+          "similarity": {
+            "type": "number",
+            "title": "Similarity"
+          }
+        },
+        "type": "object",
+        "required": [
+          "sha256",
+          "dest",
+          "similarity"
+        ],
+        "title": "NeighborOut",
+        "description": "分類した画像に似ている学習画像。サムネイルは GET /api/library-images/{sha256}/thumb。"
+      },
       "Operation": {
         "properties": {
           "id": {
@@ -3499,6 +4128,49 @@
           "support"
         ],
         "title": "PerTargetStat"
+      },
+      "PredictionDetailOut": {
+        "properties": {
+          "max_prob": {
+            "type": "number",
+            "title": "Max Prob"
+          },
+          "max_sim": {
+            "type": "number",
+            "title": "Max Sim"
+          },
+          "tau1": {
+            "type": "number",
+            "title": "Tau1"
+          },
+          "tau2": {
+            "type": "number",
+            "title": "Tau2"
+          },
+          "tile_targets": {
+            "items": {
+              "$ref": "#/components/schemas/TileTargetOut"
+            },
+            "type": "array",
+            "title": "Tile Targets"
+          },
+          "neighbors": {
+            "items": {
+              "$ref": "#/components/schemas/NeighborOut"
+            },
+            "type": "array",
+            "title": "Neighbors"
+          }
+        },
+        "type": "object",
+        "required": [
+          "max_prob",
+          "max_sim",
+          "tau1",
+          "tau2"
+        ],
+        "title": "PredictionDetailOut",
+        "description": "候補の判定根拠。「該当なし」は max_prob < tau1 または max_sim < tau2、\n「混在」は tile_targets（タイルごとの第1候補）で示す。neighbors は類似度の降順。"
       },
       "RescanResponse": {
         "properties": {
@@ -3660,6 +4332,24 @@
           "tau2"
         ],
         "title": "Thresholds"
+      },
+      "TileTargetOut": {
+        "properties": {
+          "target": {
+            "type": "string",
+            "title": "Target"
+          },
+          "prob": {
+            "type": "number",
+            "title": "Prob"
+          }
+        },
+        "type": "object",
+        "required": [
+          "target",
+          "prob"
+        ],
+        "title": "TileTargetOut"
       },
       "TrainMetrics": {
         "properties": {

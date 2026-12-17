@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -22,7 +23,25 @@ SAMPLES_DIR = BACKEND_DIR / "docs" / "samples"
 SAMPLE_ROOT = "D:/dino-separator"  # サンプル上の作業フォルダの表示
 
 # 画像ファイル名は画像中身ではなく API 名で付ける。image は binary のため JSON の説明だけ置く
+# 実行ごとに変わる値（ランダム ID と現在時刻）。CI の差分検査のため固定値へ置き換える
+_ID_RE = re.compile(r"\b(itm|op)_[0-9a-f]{16}\b")
+_TS_RE = re.compile(r'"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+Z"')
+FIXED_TIMESTAMP = "2026-01-01T00:00:00Z"
+
 SampleResult = tuple[str, int, Any]
+
+
+def _stabilize(text: str, ids: dict[str, str]) -> str:
+    """ID を出現順の連番（ファイルをまたいで共通）に、小数秒つきの時刻を固定値に置き換える。"""
+
+    def repl(m: re.Match[str]) -> str:
+        key = m.group(0)
+        if key not in ids:
+            ids[key] = f"{m.group(1)}_{len(ids) + 1:016x}"
+        return ids[key]
+
+    text = _ID_RE.sub(repl, text)
+    return _TS_RE.sub(f'"{FIXED_TIMESTAMP}"', text)
 
 
 def _png(color: tuple[int, int, int]) -> bytes:
@@ -84,8 +103,11 @@ def collect_samples(client: TestClient) -> list[SampleResult]:
     rec("jobs_events", client.get(f"/api/jobs/{job['job_id']}/events"))
     rec("jobs_active", client.get("/api/jobs", params={"kind": "train"}))
     rec("jobs_cancel", client.post(f"/api/jobs/{job['job_id']}/cancel"))  # 終わったジョブはそのまま返る
+    rec("jobs_latest", client.get("/api/jobs/latest", params={"kind": "train"}))
+    rec("jobs_seen", client.post(f"/api/jobs/{job['job_id']}/seen"))
     rec("models_list", client.get("/api/models"))
     rec("models_get", client.get("/api/models/1"))
+    rec("models_cv_results", client.get("/api/models/1/cv-results", params={"truth": "分類対象A"}))
     rec("classify_start", client.post("/api/classify", json={"item_ids": None}))
     rec(
         "inbox_upload",
@@ -129,6 +151,7 @@ def main() -> None:
             old.unlink()
         with TestClient(app) as client:
             results = collect_samples(client)
+        ids: dict[str, str] = {}
         for name, status, body in results:
             if status != 200:
                 raise SystemExit(f"{name}: unexpected status {status} {body}")
@@ -136,6 +159,7 @@ def main() -> None:
             # 一時フォルダの場所が出力に残らないよう、固定の表示用パスへ置き換える
             for variant in (base.as_posix(), str(base)):
                 text = text.replace(variant, SAMPLE_ROOT)
+            text = _stabilize(text, ids)
             (SAMPLES_DIR / f"{name}.json").write_text(text, encoding="utf-8")
     print(f"wrote {OPENAPI_PATH} and {SAMPLES_DIR}")
 

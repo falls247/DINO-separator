@@ -19,13 +19,21 @@ DEFAULT_MIGRATIONS_DIR = Path(__file__).resolve().parents[2] / "migrations"
 
 
 class Database:
-    def __init__(self, path: Path, migrations_dir: Path | None = None) -> None:
+    def __init__(
+        self, path: Path, migrations_dir: Path | None = None, busy_timeout: float = 30.0
+    ) -> None:
         self.path = path
+        self.busy_timeout = busy_timeout
         self.migrations_dir = migrations_dir or DEFAULT_MIGRATIONS_DIR
 
     def _open(self) -> sqlite3.Connection:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
+        conn = sqlite3.connect(
+            self.path,
+            check_same_thread=False,
+            isolation_level=None,
+            timeout=self.busy_timeout,
+        )
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA foreign_keys=ON")

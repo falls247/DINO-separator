@@ -122,6 +122,15 @@ class JobRunner(Protocol):
         """queued・running のジョブ（作成順）。画面の再読み込み後に進捗へ戻るために使う。"""
         ...
 
+    def latest_finished(self, kind: str) -> JobInfo | None:
+        """kind ごとの直近の終了ジョブ（succeeded・failed。中止・サーバー再起動による中断も failed）。
+        画面の再読み込みのあいだに終わった結果を出すために使う。なければ None。"""
+        ...
+
+    def mark_seen(self, job_id: str) -> JobInfo | None:
+        """終わったジョブの結果を表示済みにする（冪等）。実行中・待機中のジョブは変えない。ないなら None。"""
+        ...
+
     def cancel(self, job_id: str) -> JobInfo | None:
         """中止を求める。queued はその場で failed（JOB_CANCELLED）にする。running は次に進捗を
         報告したときに AppError(JOB_CANCELLED) で止める。終わったジョブはそのまま返す。ないなら None。"""

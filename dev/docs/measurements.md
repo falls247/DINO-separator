@@ -17,6 +17,11 @@
 - 3 枚とも `unknown` が付いた。合成画像は少数で単純なため、τ2（類似度の下位 5% 点）がきつく出た可能性がある（推定）。実データで V4 として確かめる
 - fp16 では出力がすべて NaN になったため、bf16 に変えた（ADR-002 の改訂）
 
+**画像ごとの結果（`cv_results.json`）の追加コスト（2026-12-17、#13）**：合成特徴 3,000 枚・2,048 次元・30 分類対象（`bench_train.py` と同じ生成、spread 0.5）、3 回。
+- ファイルサイズ：1.07MB（1 画像あたり約 360 バイト）。`model.joblib` は 11.6MB なので約 9% の増加
+- 学習時間の増加：保存（JSON の組み立てと書き込み）は 0.23〜0.82 秒。学習全体は 30.6〜60.2 秒（他の作業と並行した高負荷下で、1 回目は load average 9）で、保存の割合は 2% 未満。上位3候補は評価ですでに計算済みのものを使うので、追加の推論はない
+- 実画像の相対パスが長いと 1 画像あたりのサイズは増える（推定。数 MB 以内）
+
 計測コマンド：
 - 特徴抽出：`cd backend && uv run python scripts/bench_features.py ...`（GPU を使う）
 - 再学習：`cd backend && uv run python tests/unit/tc/bench_train.py 3000 2048 30 <spread>`
@@ -28,9 +33,11 @@
 | # | 項目 | 状況 | 実施方法（実データの用意後） |
 |---|---|---|---|
 | V1 | 全体ビューの長辺上限（512 / 768 / 1024） | 未実施 | `extractor.long_side` を変えて学習し、`GET /api/models/{v}` の正解率と `bench_features.py` の処理時間を比べる |
-| V2 | CLS のみ／パッチ平均のみ／連結 | 未実施 | 現在の実装は連結のみ。比較には抽出器の出力の切り替えが必要（未実装） |
+| V2 | CLS のみ／パッチ平均のみ／連結 | 未実施 | `eval_configs.py` の設定で `"output": "cls" / "patch_mean" / "concat"` を比べる（切り替えは実装済み） |
 | V3 | 学習にタイル特徴を含めるか | 未実施 | `classifier.train_with_tiles` を切り替えて、複数コマ・混在画像の正解率を比べる |
 | V4 | τ1・τ2 の決め方と、未学習の分類対象の検出率 | 未実施 | 学習結果の `metrics.unknown_detection`（分類対象抜き検証）と保留率を見る。既定は交差検証の下位 5% 点 |
 | V5 | ViT-L と ViT-B の差 | 未実施 | `extractor.model_id` を ViT-B/16 に変えて V1 と同じ比較を行う |
+
+実行：`cd backend && uv run python scripts/eval_configs.py 正解ルート --configs scripts/eval_configs.example.json --work-dir <リポジトリ外の空フォルダ> --kind 複数コマ=PATH ...`。設定ごとの交差検証の正解率・`unknown_detection`・保留率・1枚あたりの抽出時間・ピーク VRAM を表にする。特徴キャッシュは設定間・実行間で再利用する。V1〜V5 の実測値はここに追記する（未記録）。
 
 複数コマ・混在・簡略化・白黒・下描きの画像は、評価用に別枠で用意してから、種類別の正解率を出す。

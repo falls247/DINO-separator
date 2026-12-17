@@ -15,6 +15,8 @@ log = logging.getLogger(__name__)
 IMAGENET_MEAN: tuple[float, ...] = (0.485, 0.456, 0.406)
 IMAGENET_STD: tuple[float, ...] = (0.229, 0.224, 0.225)
 WEIGHT_FILES = ("model.safetensors", "pytorch_model.bin")
+OUTPUT_MODES = ("concat", "cls", "patch_mean")  # 抽出器の出力。既定は連結（V2 で比較する）
+DEFAULT_OUTPUT = "concat"
 
 
 class ExtractorOOM(Exception):
@@ -80,14 +82,25 @@ def _check_local_dir(path: Path) -> None:
 class DinoExtractor:
     """DINOv3 を AutoModel で読む。初回利用時に読み込み、プロセス内で保持する。
 
-    出力は [CLS, レジスタートークン, パッチ...] のうち CLS とパッチ平均（レジスターを除く）を連結して L2 正規化。
+    出力は [CLS, レジスタートークン, パッチ...] のうち、output に従い CLS・パッチ平均（レジスターを除く）・
+    その連結（既定）のいずれかを L2 正規化する。
     CUDA で bf16 対応なら bf16、それ以外は fp32（fp16 は溢れるため使わない）。
     """
 
     def __init__(
-        self, model_id: str, model_path: Path | None = None, device: str | None = None
+        self,
+        model_id: str,
+        model_path: Path | None = None,
+        device: str | None = None,
+        output: str = DEFAULT_OUTPUT,
     ) -> None:
-        """model_path があればそのフォルダから local_files_only で読む。device: None は CUDA があれば CUDA。"""
+        """model_path があればそのフォルダから local_files_only で読む。device: None は CUDA があれば CUDA。
+
+        output: OUTPUT_MODES のいずれか。
+        """
+        if output not in OUTPUT_MODES:
+            raise ValueError(f"unknown output mode: {output!r} (choose from {OUTPUT_MODES})")
+        self.output = output
         self.model_id = model_id
         self.model_path = model_path
         self._device = device
@@ -132,7 +145,7 @@ class DinoExtractor:
         self._std = tuple(std)
         cfg = model.config
         self._n_reg = int(getattr(cfg, "num_register_tokens", 0) or 0)
-        self._dim = 2 * int(cfg.hidden_size)
+        self._dim = (2 if self.output == "concat" else 1) * int(cfg.hidden_size)
         self._model = model
 
     @property
@@ -160,7 +173,8 @@ class DinoExtractor:
                 h = self._model(pixel_values=x).last_hidden_state
                 cls = h[:, 0]
                 patch = h[:, 1 + self._n_reg :].mean(dim=1)
-                vec = torch.cat([cls, patch], dim=-1).float().cpu().numpy()
+                parts = {"concat": [cls, patch], "cls": [cls], "patch_mean": [patch]}[self.output]
+                vec = torch.cat(parts, dim=-1).float().cpu().numpy()
         except torch.cuda.OutOfMemoryError as exc:
             torch.cuda.empty_cache()
             raise ExtractorOOM(str(exc)[:200]) from exc

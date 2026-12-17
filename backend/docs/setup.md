@@ -117,7 +117,22 @@ GPU を使うため、実行前に利用者へ知らせる。
 4. 特徴の計測：`uv run python scripts/bench_features.py --help`（1 画像あたりの時間と VRAM。長辺上限・モデルの比較に使う）
 5. 学習時間の計測：`tests/unit/tc/bench_train.py`（3,000 枚）
 
-## 9. よくある失敗と対処
+## 9. data_dir の掃除
+
+`data_dir` には、消す仕組みのないデータが溜まる（サムネイル、中断した学習の一時フォルダ、終わったジョブ、古い特徴キャッシュなど）。長く使ったら、**サーバーを止めて**から実行する。
+
+```bash
+cd backend
+uv run python -m app.maintenance prune --dry-run   # 種類ごとの削除件数とバイト数だけ表示
+uv run python -m app.maintenance prune             # 実際に削除
+```
+
+- 設定は `config.toml`（`DINO_SEPARATOR_CONFIG` か起動フォルダ。`--config` で指定可）から読む。`--data-dir DIR` で `data_dir` だけ差し替えられる。特徴キャッシュのモデル識別子（`model_path` 使用時は `local:<絶対パス>`）も config.toml から決まるので、手入力は不要
+- 対象：`thumbs/`（受信箱と直近 100 件の操作履歴にない画像のもの。`--keep-operations N` で件数を変更）、`models/_tmp/`（起動時にも空にする）、`jobs`（終了から 30 日超の行。`--jobs-days N`）、`features/`（現在のモデル・版以外）
+- `images` の行は既定では消さない（正解ルートを戻したときの再ハッシュを避けるため）。正解ルートの外の行も消すときは `--images-outside-root` を付ける
+- 消すのは `data_dir` の中だけ。正解ルート・temp・該当なし保存先のファイルには触れない
+
+## 10. よくある失敗と対処
 
 | 症状 | 原因 | 対処 |
 |---|---|---|

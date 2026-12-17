@@ -1,15 +1,18 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useState } from 'react';
 import { api, errorMessage } from '../../api/client';
-import { qk, useModel, useModels, useSaveSettings, useSettings, useTrainSummary } from '../../api/queries';
+import { qk, useLatestJob, useModel, useModels, useSaveSettings, useSettings, useTrainSummary } from '../../api/queries';
 import { isTerminal, type Job, type ModelDetail } from '../../api/types';
 import { Badge, Button, Card, ErrorNote, inputCls, PageHeader, pct, ProgressBar } from '../../components/ui';
 import { CancelJobButton, isCancelled } from '../../components/CancelJobButton';
+import { LastJobResult } from '../../components/LastJobResult';
 import { ProgressFacts } from '../../components/ProgressFacts';
 import { useJob } from '../../hooks/useJob';
 import { toast, useUi } from '../../stores';
 import { ConfusionMatrix } from './Confusion';
 import { holdRate } from './holdRate';
+import { TargetTable } from './TargetTable';
+import { ThresholdChart } from './ThresholdChart';
 import { WarningSummary } from './WarningSummary';
 
 const PHASE: Record<string, string> = { scan: '画像の確認', extract: '特徴抽出', fit: '学習', evaluate: '評価', predict: '分類' };
@@ -21,6 +24,7 @@ export function TrainingPage() {
   const models = useModels();
   const jobId = useUi((s) => s.jobs.train);
   const setJobId = useUi((s) => s.setJob);
+  const latest = useLatestJob('train');
   const [finished, setFinished] = useState<Job | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
 
@@ -82,11 +86,7 @@ export function TrainingPage() {
               </span>
             </div>
             {job && !finished && <JobProgress job={job} via={via} />}
-            {finished && (
-              <div className={`mt-3 rounded-md border px-3 py-2 ${finished.state === 'succeeded' ? 'border-ok bg-ok-soft text-ok' : isCancelled(finished) ? 'border-border bg-surface2 text-muted' : 'border-danger bg-danger-soft text-danger'}`} role="status">
-                {finished.state === 'succeeded' ? <FinishedSummary result={finished.result} /> : isCancelled(finished) ? '中止した。計算済みのハッシュと特徴は残っているので、次の学習は続きから計算する' : `失敗：${finished.error?.message ?? '不明なエラー'}`}
-              </div>
-            )}
+            {!running && (finished ?? latest.data) && <LastJobResult job={(finished ?? latest.data) as Job} />}
           </Card>
 
           {models.error && <ErrorNote error={models.error} onRetry={() => void models.refetch()} />}
@@ -111,15 +111,6 @@ function Sum({ label, v, unit }: { label: string; v: number; unit?: string }) {
         {unit && <span className="ml-0.5 text-xs font-normal">{unit}</span>}
       </dd>
     </div>
-  );
-}
-
-function FinishedSummary({ result }: { result: Job['result'] }) {
-  const r = (result ?? {}) as { model_version?: number; n_images?: number; n_failed?: number };
-  return (
-    <span>
-      完了：版 {r.model_version} を使用中にした（画像 {r.n_images?.toLocaleString()} 枚、読み込み失敗 {r.n_failed ?? 0} 件）
-    </span>
   );
 }
 
@@ -190,6 +181,7 @@ function History({ selected, onSelect }: { selected: number | null; onSelect: (v
 
 function Evaluation({ version }: { version: number }) {
   const { data, error, isPending } = useModel(version);
+  const minSize = useSettings().data?.settings.classifier.min_class_size ?? 5;
   if (error) return <ErrorNote error={error} />;
   if (isPending || !data) return <Card title="評価結果"><p className="text-muted">読み込み中…</p></Card>;
   const m = data.metrics;
@@ -206,29 +198,10 @@ function Evaluation({ version }: { version: number }) {
       </dl>
 
       <h3 className="mb-1 font-bold">分類対象別の適合率・再現率</h3>
-      <table className="mb-4 w-full tnum">
-        <thead>
-          <tr className="border-b border-border text-left text-xs text-muted">
-            <th className="py-1 font-medium">分類対象</th>
-            <th className="py-1 text-right font-medium">適合率</th>
-            <th className="py-1 text-right font-medium">再現率</th>
-            <th className="py-1 text-right font-medium">枚数</th>
-          </tr>
-        </thead>
-        <tbody>
-          {m.stage1.per_target.map((r) => (
-            <tr key={r.target} className="border-b border-border last:border-0">
-              <td className="py-1">{r.target}</td>
-              <td className="py-1 text-right">{pct(r.precision, 1)}</td>
-              <td className="py-1 text-right">{pct(r.recall, 1)}</td>
-              <td className="py-1 text-right">{r.support.toLocaleString()}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      <TargetTable metrics={m} minSize={minSize} />
 
       <h3 className="mb-1 font-bold">混同行列</h3>
-      <ConfusionMatrix confusion={m.stage1.confusion} />
+      <ConfusionMatrix confusion={m.stage1.confusion} version={data.version} />
 
       <WarningSummary warnings={m.warnings} className="mt-4" />
     </Card>
@@ -240,6 +213,30 @@ function Big({ label, v }: { label: string; v: string }) {
     <div className="rounded-md bg-surface2 px-3 py-2">
       <dt className="text-[11px] text-muted">{label}</dt>
       <dd className="text-xl font-bold tnum">{v}</dd>
+    </div>
+  );
+}
+
+function UnknownDetectionView({ ud }: { ud?: NonNullable<ModelDetail['metrics']['unknown_detection']> | null }) {
+  if (!ud) return null;
+  const rows = [...ud.per_target].sort((a, b) => a.unknown_rate - b.unknown_rate);
+  return (
+    <div className="mb-3 rounded-md bg-surface2 px-3 py-2">
+      <div className="text-[11px] text-muted">未学習の分類対象の検出率（平均）</div>
+      <div className="text-xl font-bold tnum" data-testid="unknown-mean">
+        {(ud.mean_rate * 100).toFixed(1)}%
+      </div>
+      <p className="mb-1 text-[11px] text-muted">学習時のしきい値（自動値、または学習時の設定値）で計算した値。スライダーには追従しない。</p>
+      {rows.length > 0 && (
+        <ul className="m-0 max-h-40 list-none overflow-auto p-0 text-xs" aria-label="分類対象別の検出率（低い順）" tabIndex={0}>
+          {rows.map((r) => (
+            <li key={r.target} className="flex justify-between gap-2 py-0.5">
+              <span className="truncate">{r.target}</span>
+              <span className="tnum">{(r.unknown_rate * 100).toFixed(1)}%</span>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }
@@ -270,8 +267,8 @@ function Thresholds({ version }: { version: number }) {
     <Card title="該当なし判定のしきい値">
       <p className="mb-3 text-xs text-muted">最大確率が τ1 未満、または学習画像との最大類似度が τ2 未満の画像を「該当なし」にして保留へ回す。</p>
       {[
-        { name: 'τ1（最大確率）', v: t1, eff: e1, auto: auto?.tau1, set: setD1 },
-        { name: 'τ2（最大類似度）', v: t2, eff: e2, auto: auto?.tau2, set: setD2 },
+        { name: 'τ1（最大確率）', v: t1, eff: e1, auto: auto?.tau1, set: setD1, scores: cv?.max_prob },
+        { name: 'τ2（最大類似度）', v: t2, eff: e2, auto: auto?.tau2, set: setD2, scores: cv?.max_sim },
       ].map((r) => (
         <div key={r.name} className="mb-3">
           <div className="mb-1 flex items-center justify-between">
@@ -283,6 +280,7 @@ function Thresholds({ version }: { version: number }) {
               自動{r.auto != null && `（${r.auto.toFixed(2)}）`}
             </label>
           </div>
+          {r.scores && <ThresholdChart label={r.name} values={r.scores} threshold={r.eff} auto={r.auto} />}
           <div className="flex items-center gap-2">
             <input id={`tau-${r.name}`} type="range" min={0} max={1} step={0.01} value={r.eff} disabled={r.v === null} onChange={(e) => r.set(Number(e.target.value))} className="flex-1 accent-[var(--accent)]" />
             <input type="number" aria-label={`${r.name} の値`} min={0} max={1} step={0.01} value={r.eff.toFixed(2)} disabled={r.v === null} onChange={(e) => r.set(Math.min(1, Math.max(0, Number(e.target.value))))} className={`${inputCls} w-16 tnum`} />
@@ -295,6 +293,7 @@ function Thresholds({ version }: { version: number }) {
           {rate == null ? '—' : `${(rate * 100).toFixed(1)}%`}
         </div>
       </div>
+      <UnknownDetectionView ud={(model.data as ModelDetail | undefined)?.metrics.unknown_detection} />
       <div className="flex justify-end gap-2">
         <Button disabled={!dirty} onClick={() => { setD1(undefined); setD2(undefined); }}>
           元に戻す

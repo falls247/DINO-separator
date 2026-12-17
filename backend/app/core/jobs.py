@@ -113,7 +113,12 @@ class SqliteJobRunner:
                     return job.id
             job = JobInfo(id=f"job_{uuid.uuid4().hex[:16]}", kind=kind, created_at=_now())
             self._active[job.id] = job
-            self._save(job)
+            try:
+                self._save(job)
+            except Exception:
+                del self._active[job.id]  # 実行されない queued の行を残さない
+                self._last_flush.pop(job.id, None)
+                raise
             self._queue.put((job.id, fn))
             if self._worker is None:
                 self._worker = threading.Thread(target=self._loop, name="job-worker", daemon=True)
@@ -131,6 +136,24 @@ class SqliteJobRunner:
         with self._lock:
             jobs = [dataclasses.replace(j) for j in self._active.values()]
         return sorted(jobs, key=lambda j: j.created_at or _now())
+
+    def latest_finished(self, kind: str) -> JobInfo | None:
+        with self._db.connect() as conn:
+            row: Row | None = conn.execute(
+                "SELECT * FROM jobs WHERE kind=? AND state IN ('succeeded','failed')"
+                " ORDER BY finished_at DESC, created_at DESC LIMIT 1",
+                (kind,),
+            ).fetchone()
+        return self._from_row(row) if row is not None else None
+
+    def mark_seen(self, job_id: str) -> JobInfo | None:
+        with self._db.transaction() as conn:
+            conn.execute(
+                "UPDATE jobs SET seen_at=? WHERE id=? AND seen_at IS NULL"
+                " AND state IN ('succeeded','failed')",
+                (_iso(_now()), job_id),
+            )
+        return self.get(job_id)
 
     def cancel(self, job_id: str) -> JobInfo | None:
         with self._lock:
@@ -173,7 +196,7 @@ class SqliteJobRunner:
             if job is None:
                 return  # 待機中に中止された
             job.state, job.started_at = "running", _now()
-            self._save(job)
+            self._save_quietly(job)
 
         meter = _RateMeter()
 
@@ -191,7 +214,7 @@ class SqliteJobRunner:
                     else None
                 )
                 if now - self._last_flush.get(job_id, 0.0) >= self._flush_interval:
-                    self._save(job)
+                    self._save_quietly(job)
                 cancelled = job.cancel_requested
             if cancelled:
                 raise AppError("JOB_CANCELLED", CANCELLED_MESSAGE)
@@ -212,7 +235,8 @@ class SqliteJobRunner:
                 job.state, job.result = "succeeded", result
             else:
                 job.state, job.error = "failed", error
-            self._save(job)
+            # 保存に失敗しても _active から外す（残すと同じ kind を投入できない）
+            self._save_quietly(job)
             del self._active[job_id]
             self._last_flush.pop(job_id, None)
 
@@ -224,6 +248,13 @@ class SqliteJobRunner:
                 "finished_at=? WHERE state IN ('queued','running')",
                 (INTERRUPTED_MESSAGE, _iso(_now())),
             )
+
+    def _save_quietly(self, job: JobInfo) -> None:
+        """実行中のジョブの保存。DB の一時的な失敗ではジョブを落とさない（メモリが正で、次の保存で追いつく）。"""
+        try:
+            self._save(job)
+        except Exception:  # noqa: BLE001
+            logger.warning("job save failed (will retry later): %s", job.id, exc_info=True)
 
     def _save(self, job: JobInfo) -> None:
         """呼び出し側が self._lock を持つ。"""
@@ -261,8 +292,10 @@ class SqliteJobRunner:
     def _load(self, job_id: str) -> JobInfo | None:
         with self._db.connect() as conn:
             row: Row | None = conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
-        if row is None:
-            return None
+        return self._from_row(row) if row is not None else None
+
+    @staticmethod
+    def _from_row(row: Row) -> JobInfo:
         return JobInfo(
             id=row["id"],
             kind=row["kind"],
@@ -276,6 +309,7 @@ class SqliteJobRunner:
                 else None
             ),
             result=json.loads(row["result_json"]) if row["result_json"] else None,
+            seen=row["seen_at"] is not None,
             created_at=_parse(row["created_at"]),
             started_at=_parse(row["started_at"]),
             finished_at=_parse(row["finished_at"]),

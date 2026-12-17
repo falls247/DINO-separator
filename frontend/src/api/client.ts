@@ -1,4 +1,5 @@
 import type {
+  CvResultsPage,
   InboxList,
   InboxQuery,
   Job,
@@ -83,6 +84,8 @@ function qs(params: Record<string, string | number | undefined>): string {
 type ImageKey = { id: string; sha256: string };
 const imagePath = (it: ImageKey, kind: 'thumb' | 'full') =>
   `/api/images/${encodeURIComponent(it.id)}/${kind}?v=${encodeURIComponent(it.sha256.slice(0, 16))}`;
+/** 正解ルートの画像のサムネイル（内容のハッシュで引く。パスは渡さない）。 */
+export const libraryThumbUrl = (sha256: string) => `/api/library-images/${encodeURIComponent(sha256)}/thumb`;
 export const imageUrl = {
   thumb: (it: ImageKey) => imagePath(it, 'thumb'),
   full: (it: ImageKey) => imagePath(it, 'full'),
@@ -102,6 +105,8 @@ export const api = {
   startTrain: () => request<{ job_id: string }>('POST', '/api/train'),
   listModels: () => request<ModelSummary[]>('GET', '/api/models'),
   getModel: (version: number) => request<ModelDetail>('GET', `/api/models/${version}`),
+  getCvResults: (version: number, q: { truth: string; predicted: string; page: number; page_size?: number }) =>
+    request<CvResultsPage>('GET', `/api/models/${version}/cv-results${qs({ ...q })}`),
   activateModel: (version: number) => request<ModelSummary>('POST', `/api/models/${version}/activate`),
 
   listInbox: (q: InboxQuery) => request<InboxList>('GET', `/api/inbox${qs({ ...q })}`),
@@ -121,6 +126,10 @@ export const api = {
   getJob: (id: string) => request<Job>('GET', `/api/jobs/${encodeURIComponent(id)}`),
   /** 実行中・待機中のジョブ（終わったジョブは返さない）。再読み込み後に進捗へ戻るために使う。 */
   listActiveJobs: () => request<Job[]>('GET', '/api/jobs'),
+  /** kind ごとの直近の終了ジョブ（成功・失敗・中止・再起動による中断）。なければ null。 */
+  getLatestJob: (kind: 'train' | 'classify') => request<Job | null>('GET', `/api/jobs/latest${qs({ kind })}`),
+  /** 終わったジョブの結果を表示済みにする（サーバー側に持つ。次回の起動時トーストを出さない）。 */
+  markJobSeen: (id: string) => request<Job>('POST', `/api/jobs/${encodeURIComponent(id)}/seen`),
   /** 中止を求める。実行中のジョブは次の区切りで止まる（応答の時点では running のことがある）。 */
   cancelJob: (id: string) => request<Job>('POST', `/api/jobs/${encodeURIComponent(id)}/cancel`),
 };

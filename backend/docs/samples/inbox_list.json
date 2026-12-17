@@ -1,7 +1,7 @@
 {
   "items": [
     {
-      "id": "itm_b757d8f2f7fe41a8",
+      "id": "itm_0000000000000001",
       "filename": "a.png",
       "width": 32,
       "height": 24,
@@ -29,10 +29,10 @@
       ],
       "model_version": 1,
       "stale": true,
-      "added_at": "2026-12-16T16:26:35.637867Z"
+      "added_at": "2026-01-01T00:00:00Z"
     },
     {
-      "id": "itm_a01abcd9acac42ae",
+      "id": "itm_0000000000000002",
       "filename": "in0.png",
       "width": 32,
       "height": 24,
@@ -60,10 +60,10 @@
       ],
       "model_version": 1,
       "stale": true,
-      "added_at": "2026-12-16T16:26:35.647017Z"
+      "added_at": "2026-01-01T00:00:00Z"
     },
     {
-      "id": "itm_1a080d96373c4504",
+      "id": "itm_0000000000000003",
       "filename": "in1.png",
       "width": 32,
       "height": 24,
@@ -91,10 +91,10 @@
       ],
       "model_version": 1,
       "stale": true,
-      "added_at": "2026-12-16T16:26:35.647216Z"
+      "added_at": "2026-01-01T00:00:00Z"
     },
     {
-      "id": "itm_636e1eb9f8e74ce7",
+      "id": "itm_0000000000000004",
       "filename": "in2.png",
       "width": 32,
       "height": 24,
@@ -122,7 +122,7 @@
       ],
       "model_version": 1,
       "stale": true,
-      "added_at": "2026-12-16T16:26:35.647356Z"
+      "added_at": "2026-01-01T00:00:00Z"
     }
   ],
   "total": 4,

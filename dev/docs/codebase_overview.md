@@ -242,6 +242,7 @@
 - 起動：`cd backend && uv run dino-separator`（config.toml は `DINO_SEPARATOR_CONFIG` か起動フォルダ直下）。GPU なしの確認は `DINO_SEPARATOR_FAKE_FEATURES=1` を付ける
 - フロントの検査：`cd frontend && npm run lint && npm run typecheck && npm test && npm run build`、E2E は `npm run test:e2e`（モック）と `npm run test:e2e:real`（実バックエンド）
 - `openapi.json` とサンプルの再生成：`cd backend && uv run python -m app.export_openapi`（一時フォルダ内で完結する）
+- CI（`.github/workflows/`）：`backend.yml` は ruff・mypy・pytest の後に `export_openapi` を実行し、`git diff --exit-code -- openapi.json docs/samples` で再生成漏れを検出する。`frontend.yml`（`frontend/**` と `backend/openapi.json` の変更で起動）は lint・typecheck・test・build、`gen:api` 後の `schema.d.ts` 差分検査、モック E2E（`test:e2e`）を実行する。`contracts/api_models.py` を変えたら `export_openapi` → `npm run gen:api` を実行して生成物を同じコミットに含める。サンプルの ID は連番、小数秒つき時刻は固定値に置換して出力が実行ごとに変わらないようにしている（`_stabilize`）
 
 ## 10. 更新ルール
 

@@ -341,12 +341,19 @@ class CachedFeatureStore:
         return FeatureResult(features=features, failures=failures)
 
 
+def _file_size(p: Path) -> int:
+    try:
+        return p.stat().st_size
+    except OSError:
+        return 0
+
+
 def prune(db: Database, data_dir: Path, keep_model_id: str, dry_run: bool = False) -> dict[str, int]:
     """現在の model_id・PREPROCESS_VERSION 以外の行と、索引にないファイル・一時ファイルを消す。
 
     前処理パラメータ（長辺など）は CLI からは分からないため、model_id と版だけで判定する。
     """
-    removed = {"rows": 0, "files": 0, "tmp": 0}
+    removed = {"rows": 0, "files": 0, "tmp": 0, "bytes": 0}
     root = data_dir / FEATURES_DIR
     with db.connect() as conn:
         rows = conn.execute("SELECT rowid, model_id, preprocess_version, rel_path FROM features").fetchall()
@@ -359,6 +366,7 @@ def prune(db: Database, data_dir: Path, keep_model_id: str, dry_run: bool = Fals
                 if not dry_run:
                     conn.execute("DELETE FROM features WHERE rowid=?", (r["rowid"],))
                     if stale:
+                        removed["bytes"] += _file_size(path)
                         path.unlink(missing_ok=True)
                         removed["files"] += 1
             else:
@@ -374,6 +382,7 @@ def prune(db: Database, data_dir: Path, keep_model_id: str, dry_run: bool = Fals
                 continue
             else:
                 removed["files"] += 1
+            removed["bytes"] += _file_size(p)
             if not dry_run:
                 p.unlink(missing_ok=True)
     return removed

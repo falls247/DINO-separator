@@ -109,7 +109,9 @@ def test_atomic_write_and_prune(tmp_path: Path, settings: FakeSettings, db: Data
     (settings.data_dir / "features" / "x.tmp").write_bytes(b"")
     settings.model_id = "new/model"
     store.get_or_compute(refs[:1])
-    assert prune(db, settings.data_dir, "new/model") == {"rows": 2, "files": 2, "tmp": 1}
+    res_prune = prune(db, settings.data_dir, "new/model")
+    assert {k: res_prune[k] for k in ("rows", "files", "tmp")} == {"rows": 2, "files": 2, "tmp": 1}
+    assert res_prune["bytes"] > 0
     assert main(["prune", "--data-dir", str(settings.data_dir), "--model-id", "new/model"]) == 0
     assert store.has(refs[0].sha256)
 

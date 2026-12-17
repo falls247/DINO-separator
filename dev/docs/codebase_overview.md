@@ -43,7 +43,8 @@
 | `backend/app/deps.py` | `Container` と FastAPI 用の取得関数 | T0 |
 | `backend/app/fakes/` | 全インターフェースのフェイク | T0 |
 | `backend/app/store/db.py` | SQLite 接続、トランザクション、マイグレーション | T0 |
-| `backend/app/main.py` | `create_app()`、`build_container()`（実物）、`build_fake_container()`（フェイク）、エラーハンドラー、lifespan（マイグレーション）、開発時 CORS、`frontend/dist` の静的配信、`run()` | TA（配線は TE） |
+| `backend/app/main.py` | `create_app()`、`build_container()`（実物）、`build_fake_container()`（フェイク）、エラーハンドラー、lifespan（マイグレーション）、開発時 CORS、Host/Origin 検証の組み込み、`frontend/dist` の静的配信、`run()` | TA（配線は TE） |
+| `backend/app/security.py` | `HostOriginGuardMiddleware`（Host を全要求、Origin を POST/PUT/PATCH/DELETE で検証。許可は `127.0.0.1`/`localhost`/`[::1]` の `:DINO_SEPARATOR_PORT`、開発時は DEV_ORIGINS も） | TA |
 | `backend/app/core/config.py` | `ConfigSettings`（Settings と SettingsAdmin を兼ねる）、`resolve_config_path()` | TA |
 | `backend/app/core/paths.py` | `LocalPathGuard` | TA |
 | `backend/app/core/jobs.py` | `SqliteJobRunner`（jobs テーブル、ワーカースレッド1本） | TA |
@@ -155,10 +156,11 @@
 | `frontend/e2e/flow.spec.ts` | 除外設定 → 学習 → アップロード → 分類 → 保存 → 取り消し（モック） |
 | `frontend/e2e-real/flow.spec.ts` | 実バックエンドで、上の流れに加えて該当なし保存と取り消し、ファイルが実際に移動・復元されること |
 | `frontend/e2e-real/persist.spec.ts` | バックエンドの再起動後も配色・除外・該当なし保存先が config.toml に残り、`/` の静的配信で画面に反映される |
-| `tests/unit/ta/test_app.py` | SSE の途中接続と終了、エラー形式、開発時 CORS と静的配信 |
+| `tests/unit/ta/test_app.py` | SSE の途中接続と終了、エラー形式、開発時 CORS と静的配信、Host/Origin 検証 |
 
 ## 8. 落とし穴
 
+- Host/Origin 検証（`app/security.py`）は最外殻ミドルウェア。Vite プロキシは `changeOrigin: false` で Host を `localhost:5173` のまま転送するため、開発時は DEV_ORIGINS の host:port も許可する。Origin 無しの要求（curl・TestClient）は通す。TestClient 既定の `testserver` は常に許可
 - `ModelStore.list` は組み込みの `list` と名前が衝突するため、型注釈は `builtins.list` を使う
 - ルーターは `APIRouter(prefix="/api", generate_unique_id_function=unique_id)` で作る。operationId が関数名になり、フロントの生成型名に使われるため、関数名を変えるとフロントが壊れる
 - torch と transformers は依存グループ `ml`。関数の中で遅延 import し、GPU のない CI（`uv sync --no-group ml`）でも単体テストが通るようにする

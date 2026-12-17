@@ -1,9 +1,9 @@
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { TreeNode } from '../../api/types';
-import { TreeRow } from './LibraryPage';
+import { LoadingIndicator, TreeRow } from './LibraryPage';
 import { setChecked } from './treeLogic';
 
 const leaf = (path: string): TreeNode => ({ path, name: path.split('/').pop() ?? '', direct_count: 5, total_count: 5, excluded: false, excluded_by_parent: false, is_unknown_dest: false, warnings: [], children: [] });
@@ -41,5 +41,19 @@ describe('フォルダツリーの操作', () => {
     expect(a.checked).toBe(false);
     expect(x.checked).toBe(false);
     expect(y.checked).toBe(false);
+  });
+});
+
+describe('ライブラリ読込みの進捗', () => {
+  it('不定進捗バーと経過秒を出す', () => {
+    vi.useFakeTimers();
+    render(<LoadingIndicator />);
+    expect(screen.getByRole('progressbar', { name: 'ライブラリを読み込み中…' })).toBeTruthy();
+    expect(screen.queryByText(/秒経過/)).toBeNull();
+    act(() => {
+      vi.advanceTimersByTime(3000);
+    });
+    expect(screen.getByText('3 秒経過')).toBeTruthy();
+    vi.useRealTimers();
   });
 });

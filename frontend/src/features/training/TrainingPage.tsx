@@ -12,6 +12,7 @@ import { toast, useUi } from '../../stores';
 import { ConfusionMatrix } from './Confusion';
 import { holdRate } from './holdRate';
 import { TargetTable } from './TargetTable';
+import { ThresholdChart } from './ThresholdChart';
 import { WarningSummary } from './WarningSummary';
 
 const PHASE: Record<string, string> = { scan: '画像の確認', extract: '特徴抽出', fit: '学習', evaluate: '評価', predict: '分類' };
@@ -216,6 +217,30 @@ function Big({ label, v }: { label: string; v: string }) {
   );
 }
 
+function UnknownDetectionView({ ud }: { ud?: NonNullable<ModelDetail['metrics']['unknown_detection']> | null }) {
+  if (!ud) return null;
+  const rows = [...ud.per_target].sort((a, b) => a.unknown_rate - b.unknown_rate);
+  return (
+    <div className="mb-3 rounded-md bg-surface2 px-3 py-2">
+      <div className="text-[11px] text-muted">未学習の分類対象の検出率（平均）</div>
+      <div className="text-xl font-bold tnum" data-testid="unknown-mean">
+        {(ud.mean_rate * 100).toFixed(1)}%
+      </div>
+      <p className="mb-1 text-[11px] text-muted">学習時のしきい値（自動値、または学習時の設定値）で計算した値。スライダーには追従しない。</p>
+      {rows.length > 0 && (
+        <ul className="m-0 max-h-40 list-none overflow-auto p-0 text-xs" aria-label="分類対象別の検出率（低い順）" tabIndex={0}>
+          {rows.map((r) => (
+            <li key={r.target} className="flex justify-between gap-2 py-0.5">
+              <span className="truncate">{r.target}</span>
+              <span className="tnum">{(r.unknown_rate * 100).toFixed(1)}%</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 function Thresholds({ version }: { version: number }) {
   const model = useModel(version);
   const settings = useSettings();
@@ -242,8 +267,8 @@ function Thresholds({ version }: { version: number }) {
     <Card title="該当なし判定のしきい値">
       <p className="mb-3 text-xs text-muted">最大確率が τ1 未満、または学習画像との最大類似度が τ2 未満の画像を「該当なし」にして保留へ回す。</p>
       {[
-        { name: 'τ1（最大確率）', v: t1, eff: e1, auto: auto?.tau1, set: setD1 },
-        { name: 'τ2（最大類似度）', v: t2, eff: e2, auto: auto?.tau2, set: setD2 },
+        { name: 'τ1（最大確率）', v: t1, eff: e1, auto: auto?.tau1, set: setD1, scores: cv?.max_prob },
+        { name: 'τ2（最大類似度）', v: t2, eff: e2, auto: auto?.tau2, set: setD2, scores: cv?.max_sim },
       ].map((r) => (
         <div key={r.name} className="mb-3">
           <div className="mb-1 flex items-center justify-between">
@@ -255,6 +280,7 @@ function Thresholds({ version }: { version: number }) {
               自動{r.auto != null && `（${r.auto.toFixed(2)}）`}
             </label>
           </div>
+          {r.scores && <ThresholdChart label={r.name} values={r.scores} threshold={r.eff} auto={r.auto} />}
           <div className="flex items-center gap-2">
             <input id={`tau-${r.name}`} type="range" min={0} max={1} step={0.01} value={r.eff} disabled={r.v === null} onChange={(e) => r.set(Number(e.target.value))} className="flex-1 accent-[var(--accent)]" />
             <input type="number" aria-label={`${r.name} の値`} min={0} max={1} step={0.01} value={r.eff.toFixed(2)} disabled={r.v === null} onChange={(e) => r.set(Math.min(1, Math.max(0, Number(e.target.value))))} className={`${inputCls} w-16 tnum`} />
@@ -267,6 +293,7 @@ function Thresholds({ version }: { version: number }) {
           {rate == null ? '—' : `${(rate * 100).toFixed(1)}%`}
         </div>
       </div>
+      <UnknownDetectionView ud={(model.data as ModelDetail | undefined)?.metrics.unknown_detection} />
       <div className="flex justify-end gap-2">
         <Button disabled={!dirty} onClick={() => { setD1(undefined); setD2(undefined); }}>
           元に戻す

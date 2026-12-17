@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom';
 import { api, errorMessage } from '../../api/client';
 import { qk, useTree } from '../../api/queries';
 import type { TreeNode } from '../../api/types';
-import { Badge, Button, Card, ErrorNote, PageHeader } from '../../components/ui';
+import { Badge, Button, Card, ErrorNote, IndeterminateProgress, PageHeader } from '../../components/ui';
 import { toast } from '../../stores';
 import { checkState, computeTotals, sameSet, serverExcluded, setChecked, withMissingExcluded, type CheckState } from './treeLogic';
 
@@ -63,7 +63,7 @@ export function LibraryPage() {
       </PageHeader>
 
       {error && <ErrorNote error={error} onRetry={() => void refetch()} />}
-      {isPending && <p className="text-muted">読み込み中…</p>}
+      {isPending && !error && <LoadingIndicator />}
       {data && totals && (
         <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_280px]">
           <Card title="フォルダツリー" actions={<span className="text-xs text-muted">正解ルート配下</span>}>
@@ -108,6 +108,20 @@ export function LibraryPage() {
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+export function LoadingIndicator() {
+  const [sec, setSec] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => setSec((n) => n + 1), 1000);
+    return () => clearInterval(t);
+  }, []);
+  return (
+    <div className="max-w-md" data-testid="library-loading">
+      <IndeterminateProgress label="ライブラリを読み込み中…" elapsedSec={sec} />
+      <p className="mt-1 text-xs text-muted">フォルダを走査して枚数を数えている。大きなライブラリでは時間がかかる。</p>
     </div>
   );
 }

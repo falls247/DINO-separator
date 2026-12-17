@@ -52,6 +52,7 @@
 | `backend/app/ml/preprocess.py` | 画像の読み込み（EXIF 回転、透過→白、GIF 先頭）、`target_size`、`tile_boxes`、`build_views`。PIL と numpy のみ | TB |
 | `backend/app/ml/extractor.py` | 抽出器 Protocol `Extractor`、`DinoExtractor`（HF `AutoModel`）、`ExtractorOOM`、`ModelLoadError` | TB |
 | `backend/app/ml/features.py` | `CachedFeatureStore`、`PREPROCESS_VERSION`、`prune` コマンド | TB |
+| `backend/app/maintenance.py` | data_dir の掃除コマンド（`python -m app.maintenance prune`）と、起動時の `models/_tmp` の掃除（`clean_model_tmp`）。data_dir 内の削除は `_delete_in` に集約 | 横断 |
 | `backend/scripts/bench_features.py` | 1画像あたりの時間と VRAM の計測（V1・V5 用） | TB |
 | `backend/scripts/e2e_gpu.py` | GPU での手動の通し確認（`model_path` のモデルで抽出 → 学習 → 分類 → 保存）。作業フォルダはリポジトリの外に置く | TB・TE |
 | `backend/scripts/make_tiny_dinov3.py` | 乱数初期化の小さな DINOv3（HF 形式）をフォルダに作る。実重みなしでパス指定と抽出の経路を確かめる | TB |
@@ -140,6 +141,7 @@
 | テスト | 守るもの |
 |---|---|
 | `tests/unit/t0/test_contracts_smoke.py` | フェイク構成で全 API が応答する、エラー形式 `{code, message}`、マイグレーションの順序と冪等性 |
+| `tests/unit/td/test_maintenance.py` | 掃除の対象と残すもの（受信箱・直近の操作のサムネイル、新しいジョブ、images の既定）、`--dry-run`、data_dir 外・リンクを消さない |
 | `tests/unit/ta/test_config.py` | config.toml のコメント保持、手編集の反映、不正時の起動停止、.bak、PUT の検証、設定 API からの除外の変更と拒否（隠しフォルダ・temp） |
 | `tests/unit/ta/test_paths.py` | `..`・絶対パス・Windows 形式による脱出の拒否、正解ルートの外を指すリンクを通す（temp・上位を指すリンクと temp 側のリンクは拒否）、フォルダ名の検証 |
 | `tests/unit/ta/test_jobs.py` | 直列実行、失敗の記録、再起動時の後始末、重複投入、速度・残り時間（立ち上がりとキャッシュ済みを除く）、中止（実行中・待機中・終了後） |
@@ -190,7 +192,8 @@
 - 特徴に NaN・Inf がある画像は `failures` に入れ、キャッシュに書かない。推論の方法を変えたら `PREPROCESS_VERSION` を上げる（2 で bf16 に変更）
 - モデルの識別子は `features.model_identity(settings)` の1か所で決める。`model_path` があれば `local:<絶対パス>`、なければ `model_id`。署名・キャッシュ鍵・抽出器の作り直しの判定はすべてこれを使う。フォルダを移動すると別モデル扱いになる
 - `model_path` のフォルダの `preprocessor_config.json` は JSON を直接読む（最小の設定ファイルでは `AutoImageProcessor` が失敗するため）。ファイルがなければ ImageNet の値を使う
-- `prune` コマンドの `--model-id` には識別子を渡す（`model_path` 使用時は `local:<絶対パス>`）。通常の ID を渡すと、パス指定のキャッシュがすべて未使用として消える（特徴は作り直せるが時間がかかる）
+- 掃除は `python -m app.maintenance prune` に一本化（thumbs・`models/_tmp`・jobs・images・features）。モデル識別子は config.toml から `model_identity` で読むため手入力は不要。直接 `app.ml.features prune --model-id` を使う場合は識別子を渡す（`model_path` 使用時は `local:<絶対パス>`）。通常の ID を渡すと、パス指定のキャッシュがすべて未使用として消える
+- 掃除はサーバー停止中に実行する（実行中の `fit` の一時フォルダやサムネイルを消す恐れがある）。images の行は既定では消さない（正解ルートを戻したときの再ハッシュを避ける）。`--images-outside-root` を付けたときだけ正解ルート外の行を消す
 
 - ユーザーのファイルを消すのは `fsops.remove_file_safely` だけ（自分で予約したファイルの片付けと、別ドライブ移動で元と複製の sha256 が一致した場合の元ファイル）。移動は `move_without_overwrite` に集約。削除を足すと `test_only_one_function_deletes_files`（ast による静的検査）が落ちる
 - 保存先の名前は O_EXCL で予約してから使う。「存在確認してから作る」書き方に変えない（競合で上書きが起きる）
@@ -220,7 +223,7 @@
 - `Settings.second_stage` は学習時にも効く。無効で学習した版は、あとで有効にしても第2段を使えない（再学習が必要）
 - τ1・τ2 の自動値は交差検証の下位 5% 点なので、学習済みの分類対象の画像も数 % は unknown になる（仕様どおり）
 - `ModelStore.current()` は使用不可になった版も返す。使う側は `is_usable` で確かめる。版番号は再利用しない。古い版は直近 5 件を残し、使用中の版は消さない
-- `fit` の一時フォルダ（`data_dir/models/_tmp/`）は save しなければ残る（掃除は未実装）
+- `fit` の一時フォルダ（`data_dir/models/_tmp/`）は save しなければ残る。起動時（`create_app` の lifespan）と `app.maintenance prune` で空にする。data_dir 内の削除は `maintenance._delete_in` の1か所（ユーザーのファイルを消す `remove_file_safely` とは別。data_dir の外・リンクは消さない）
 
 - 特徴キャッシュと分類器の署名は `params`（長辺・重なり・短辺下限）まで含む。長辺上限などを変えると既存の版は使用不可になり、分類は MODEL_NOT_READY になる（再学習が必要）
 - `invalidate_all` は「受信箱にない項目の結果を消す → 残りを stale → reset_predictions」の順。保存 → 再学習 → 取り消しのあと再分類の対象に戻すために必要

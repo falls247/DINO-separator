@@ -49,6 +49,7 @@ from app.fakes import (
     InlineJobRunner,
 )
 from app.fakes.ml import sample_bundle
+from app.maintenance import clean_model_tmp
 from app.ml.features import CachedFeatureStore
 from app.ml.model_store import SqliteModelStore
 from app.ml.predictor import SklearnPredictor
@@ -181,6 +182,7 @@ def create_app(container: Container | None = None, static_dir: Path | None = Non
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         c: Container = app.state.container
         c.db.migrate()
+        clean_model_tmp(Path(c.settings.data_dir))  # 中断した fit の一時フォルダ（ジョブは起動時にすべて中断扱い）
         yield
         close = getattr(c.job_runner, "close", None)
         if callable(close):

@@ -1,9 +1,15 @@
+import { useState } from 'react';
 import type { TrainMetrics } from '../../api/types';
+import { CvResultsPanel } from './CvResults';
 
 /** 混同行列のヒートマップ。行＝正解、列＝予測。行ごとに正規化して濃さを決める。 */
-export function ConfusionMatrix({ confusion }: { confusion: TrainMetrics['stage1']['confusion'] }) {
+export function ConfusionMatrix({ confusion, version }: { confusion: TrainMetrics['stage1']['confusion']; version?: number }) {
   const { labels, matrix } = confusion;
+  const [cell, setCell] = useState<{ i: number; j: number } | null>(null);
+  const selectable = version !== undefined;
+  const cur = cell && cell.i < labels.length && cell.j < labels.length ? cell : null;
   return (
+    <>
     <div className="overflow-auto">
       <table className="border-separate border-spacing-0.5 text-xs tnum" aria-label="混同行列（行：正解、列：予測）">
         <thead>
@@ -36,7 +42,19 @@ export function ConfusionMatrix({ confusion }: { confusion: TrainMetrics['stage1
                       className="h-8 min-w-10 rounded text-center"
                       style={{ background: bg, color: strong ? (diag ? 'var(--accent-fg)' : 'var(--bg)') : 'var(--fg)' }}
                     >
-                      {v}
+                      {selectable && v > 0 ? (
+                        <button
+                          type="button"
+                          aria-label={`正解 ${labels[i]}・予測 ${labels[j]} の画像を見る（${v} 件）`}
+                          aria-pressed={cur?.i === i && cur?.j === j}
+                          onClick={() => setCell(cur?.i === i && cur?.j === j ? null : { i, j })}
+                          className={`h-full w-full rounded ${cur?.i === i && cur?.j === j ? 'outline outline-2 outline-offset-1 outline-[var(--fg)]' : 'hover:outline hover:outline-1 hover:outline-[var(--fg)]'}`}
+                        >
+                          {v}
+                        </button>
+                      ) : (
+                        v
+                      )}
                     </td>
                   );
                 })}
@@ -46,5 +64,7 @@ export function ConfusionMatrix({ confusion }: { confusion: TrainMetrics['stage1
         </tbody>
       </table>
     </div>
+    {selectable && cur && <CvResultsPanel version={version} truth={labels[cur.i] as string} predicted={labels[cur.j] as string} onClose={() => setCell(null)} />}
+    </>
   );
 }

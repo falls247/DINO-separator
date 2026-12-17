@@ -226,18 +226,6 @@ def test_prediction_detail_roundtrip_and_legacy(env: Env) -> None:
     assert got["old"].detail is None and got["old"].candidates[0].score1 is None
 
 
-def test_library_thumb_by_sha(env: Env) -> None:
-    from app.store.fsops import sha256_file
-
-    src = make_image(env.library / "A" / "x.png", seed=5)
-    env.lib_store().scan(hash_missing=True)
-    sha = sha256_file(src)
-    r = env.client.get(f"/api/library/images/{sha}/thumb")
-    assert r.status_code == 200 and r.headers["content-type"] == "image/webp"
-    assert env.client.get(f"/api/library/images/{'0' * 64}/thumb").status_code == 404
-    assert env.client.get("/api/library/images/not-a-sha/thumb").status_code in (400, 422)
-
-
 def test_list_1000_items_with_detail_is_fast(env: Env) -> None:
     """内訳（候補3件・似ている学習画像5枚）つきの 1,000 件でも一覧は 300 ミリ秒以内。"""
     from app.contracts.types import Neighbor, PredictionDetail

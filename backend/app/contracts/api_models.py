@@ -154,7 +154,7 @@ class CandidateOut(BaseModel):
 
 
 class NeighborOut(BaseModel):
-    """分類した画像に似ている学習画像。サムネイルは GET /api/library/images/{sha256}/thumb。"""
+    """分類した画像に似ている学習画像。サムネイルは GET /api/library-images/{sha256}/thumb。"""
 
     sha256: str
     dest: str
@@ -420,6 +420,34 @@ class ModelSummary(BaseModel):
 class Thresholds(BaseModel):
     tau1: float
     tau2: float
+
+
+class CvCandidate(BaseModel):
+    path: str  # 振り分け先の相対パス
+    target: str
+    score: float
+
+
+class CvResultItem(BaseModel):
+    """交差検証での1画像の結果（学習時の検証側の予測）。"""
+
+    sha256: str
+    path: str  # 正解ルートからの相対パス（学習時点）
+    truth_target: str
+    truth_dest: str
+    predicted_target: str  # 第1段の予測（混同行列の列）
+    candidates: list[CvCandidate]  # 上位3候補
+    max_prob: float
+    max_sim: float
+
+
+class CvResultsPage(BaseModel):
+    version: int
+    available: bool  # false：この版には画像ごとの結果がない（cv_results.json なし）
+    total: int
+    page: int
+    page_size: int
+    items: list[CvResultItem]
 
 
 class ModelDetail(ModelSummary):

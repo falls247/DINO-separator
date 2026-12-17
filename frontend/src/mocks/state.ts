@@ -4,6 +4,8 @@
  */
 import type {
   Candidate,
+  CvResultItem,
+  CvResultsPage,
   InboxItem,
   ItemAction,
   ItemActionResult,
@@ -135,6 +137,8 @@ const iso = (t: number) => new Date(t).toISOString();
 function normalizeSettings(s: SettingsBody): SettingsBody {
   return structuredClone(s);
 }
+
+const round3 = (x: number) => Math.round(x * 1000) / 1000;
 
 export class MockDb {
   readonly options: MockOptions;
@@ -423,6 +427,42 @@ export class MockDb {
     const m = this.models.find((x) => x.version === version);
     if (!m) throw new MockHttpError(404, 'NOT_FOUND', `版 ${version} は存在しない`);
     return structuredClone(m);
+  }
+
+  /** 混同行列の件数どおりに画像ごとの結果を作る。最古の版（複数あるとき）は「結果なし」の古い版として振る舞う。 */
+  cvResults(version: number, truth: string | null, predicted: string | null, page: number, pageSize: number): CvResultsPage {
+    const m = this.getModel(version);
+    if (version === 1 && this.models.length > 1) return { version, available: false, total: 0, page, page_size: pageSize, items: [] };
+    const { labels, matrix } = m.metrics.stage1.confusion;
+    const rows: CvResultItem[] = [];
+    matrix.forEach((row, i) =>
+      row.forEach((n, j) => {
+        const t = labels[i] as string;
+        const p = labels[j] as string;
+        if ((truth && t !== truth) || (predicted && p !== predicted)) return;
+        const rnd = mulberry32(hashString(`cv${version}-${i}-${j}`));
+        for (let k = 0; k < n; k++) {
+          const prob = i === j ? 0.3 + rnd() * 0.7 : 0.4 + rnd() * 0.6;
+          rows.push({
+            sha256: `cv${version}x${i}x${j}x${k}`.padEnd(64, '0'),
+            path: `${t}/img_${String(k + 1).padStart(3, '0')}.jpg`,
+            truth_target: t,
+            truth_dest: t,
+            predicted_target: p,
+            candidates: [
+              { path: p, target: p, score: round3(prob) },
+              { path: t, target: t, score: round3((1 - prob) * 0.6) },
+              { path: labels[(i + 1) % labels.length] as string, target: labels[(i + 1) % labels.length] as string, score: round3((1 - prob) * 0.2) },
+            ],
+            max_prob: round3(prob),
+            max_sim: round3(0.5 + rnd() * 0.5),
+          });
+        }
+      }),
+    );
+    const diag = truth !== null && truth === predicted;
+    rows.sort((a, b) => (diag ? a.max_prob - b.max_prob : b.max_prob - a.max_prob) || a.path.localeCompare(b.path));
+    return { version, available: true, total: rows.length, page, page_size: pageSize, items: rows.slice((page - 1) * pageSize, page * pageSize) };
   }
 
   activateModel(version: number): ModelSummary {

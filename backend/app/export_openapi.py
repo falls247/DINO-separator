@@ -107,6 +107,7 @@ def collect_samples(client: TestClient) -> list[SampleResult]:
     rec("jobs_seen", client.post(f"/api/jobs/{job['job_id']}/seen"))
     rec("models_list", client.get("/api/models"))
     rec("models_get", client.get("/api/models/1"))
+    rec("models_cv_results", client.get("/api/models/1/cv-results", params={"truth": "分類対象A"}))
     rec("classify_start", client.post("/api/classify", json={"item_ids": None}))
     rec(
         "inbox_upload",

@@ -931,6 +931,154 @@
         }
       }
     },
+    "/api/models/{version}/cv-results": {
+      "get": {
+        "tags": [
+          "models"
+        ],
+        "summary": "Read Cv Results",
+        "description": "交差検証の画像ごとの結果。truth・predicted は分類対象名（混同行列の行・列）で絞る。\n\n正解と予測が同じセル（対角）は最大確率の低い順、それ以外は高い順（確信して間違えたものから）。",
+        "operationId": "read_cv_results",
+        "parameters": [
+          {
+            "name": "version",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Version"
+            }
+          },
+          {
+            "name": "truth",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Truth"
+            }
+          },
+          {
+            "name": "predicted",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Predicted"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1,
+              "title": "Page"
+            }
+          },
+          {
+            "name": "page_size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Page Size"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CvResultsPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "入力が不正、またはパスが範囲外",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "対象が存在しない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "状態が合わない（MODEL_NOT_READY、UNKNOWN_DEST_NOT_SET、UNDO_NOT_POSSIBLE）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "ファイルが大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "入力検証エラー（VALIDATION_ERROR）、学習データ不足（NOT_ENOUGH_DATA）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "想定外のエラー",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/models/{version}/activate": {
       "post": {
         "tags": [
@@ -2049,21 +2197,22 @@
         }
       }
     },
-    "/api/images/{item_id}/full": {
+    "/api/library-images/{sha256}/thumb": {
       "get": {
         "tags": [
           "images"
         ],
-        "summary": "Read Full Image",
-        "operationId": "read_full_image",
+        "summary": "Read Library Thumbnail",
+        "description": "正解ルートの画像のサムネイル。場所は images テーブルから引く（パスは受け取らない）。",
+        "operationId": "read_library_thumbnail",
         "parameters": [
           {
-            "name": "item_id",
+            "name": "sha256",
             "in": "path",
             "required": true,
             "schema": {
               "type": "string",
-              "title": "Item Id"
+              "title": "Sha256"
             }
           }
         ],
@@ -2138,22 +2287,21 @@
         }
       }
     },
-    "/api/library/images/{sha256}/thumb": {
+    "/api/images/{item_id}/full": {
       "get": {
         "tags": [
           "images"
         ],
-        "summary": "Read Library Thumbnail",
-        "description": "学習画像（正解ルート配下）のサムネイル。分類結果の「似ている学習画像」に使う。",
-        "operationId": "read_library_thumbnail",
+        "summary": "Read Full Image",
+        "operationId": "read_full_image",
         "parameters": [
           {
-            "name": "sha256",
+            "name": "item_id",
             "in": "path",
             "required": true,
             "schema": {
               "type": "string",
-              "title": "Sha256"
+              "title": "Item Id"
             }
           }
         ],
@@ -2732,6 +2880,122 @@
           "created"
         ],
         "title": "CreateFolderResponse"
+      },
+      "CvCandidate": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "target": {
+            "type": "string",
+            "title": "Target"
+          },
+          "score": {
+            "type": "number",
+            "title": "Score"
+          }
+        },
+        "type": "object",
+        "required": [
+          "path",
+          "target",
+          "score"
+        ],
+        "title": "CvCandidate"
+      },
+      "CvResultItem": {
+        "properties": {
+          "sha256": {
+            "type": "string",
+            "title": "Sha256"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "truth_target": {
+            "type": "string",
+            "title": "Truth Target"
+          },
+          "truth_dest": {
+            "type": "string",
+            "title": "Truth Dest"
+          },
+          "predicted_target": {
+            "type": "string",
+            "title": "Predicted Target"
+          },
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/CvCandidate"
+            },
+            "type": "array",
+            "title": "Candidates"
+          },
+          "max_prob": {
+            "type": "number",
+            "title": "Max Prob"
+          },
+          "max_sim": {
+            "type": "number",
+            "title": "Max Sim"
+          }
+        },
+        "type": "object",
+        "required": [
+          "sha256",
+          "path",
+          "truth_target",
+          "truth_dest",
+          "predicted_target",
+          "candidates",
+          "max_prob",
+          "max_sim"
+        ],
+        "title": "CvResultItem",
+        "description": "交差検証での1画像の結果（学習時の検証側の予測）。"
+      },
+      "CvResultsPage": {
+        "properties": {
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          },
+          "available": {
+            "type": "boolean",
+            "title": "Available"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "page": {
+            "type": "integer",
+            "title": "Page"
+          },
+          "page_size": {
+            "type": "integer",
+            "title": "Page Size"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CvResultItem"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "version",
+          "available",
+          "total",
+          "page",
+          "page_size",
+          "items"
+        ],
+        "title": "CvResultsPage"
       },
       "CvScores": {
         "properties": {
@@ -3706,7 +3970,7 @@
           "similarity"
         ],
         "title": "NeighborOut",
-        "description": "分類した画像に似ている学習画像。サムネイルは GET /api/library/images/{sha256}/thumb。"
+        "description": "分類した画像に似ている学習画像。サムネイルは GET /api/library-images/{sha256}/thumb。"
       },
       "Operation": {
         "properties": {

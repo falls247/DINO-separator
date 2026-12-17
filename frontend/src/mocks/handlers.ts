@@ -1,6 +1,7 @@
 import { delay, http, HttpResponse, sse } from 'msw';
 import type { SettingsBody } from '../api/types';
 import { sampleSvg } from './images';
+import { hashString } from './rng';
 import { MockDb, MockHttpError, parseOptions } from './state';
 
 export const db = new MockDb(parseOptions(typeof location !== 'undefined' ? location.search : '', import.meta.env as Record<string, string | undefined>), typeof localStorage !== 'undefined' ? localStorage : undefined);
@@ -45,6 +46,16 @@ export const handlers = [
   http.post('/api/train', wrap(() => ({ job_id: db.startTrain() }))),
   http.get('/api/models', wrap(() => db.listModels())),
   http.get('/api/models/:version', wrap(({ params }) => db.getModel(Number(params.version)))),
+  http.get('/api/models/:version/cv-results', wrap(({ params, request }) => {
+    const u = new URL(request.url);
+    return db.cvResults(Number(params.version), u.searchParams.get('truth'), u.searchParams.get('predicted'), Number(u.searchParams.get('page') ?? 1), Number(u.searchParams.get('page_size') ?? 50));
+  })),
+  // 内容のハッシュで引く。一部は学習後に移動・削除された画像として 404 を返す
+  http.get('/api/library-images/:sha/thumb', ({ params }) => {
+    const sha = str(params.sha);
+    if (hashString(sha) % 7 === 0) return HttpResponse.json({ code: 'NOT_FOUND', message: '画像が存在しない' }, { status: 404 });
+    return new HttpResponse(sampleSvg(sha, 320, 240, sha.slice(0, 8), 256), { headers: { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'private, max-age=60' } });
+  }),
   http.post('/api/models/:version/activate', wrap(({ params }) => db.activateModel(Number(params.version)))),
 
   http.get('/api/inbox', wrap(({ request }) => db.list(new URL(request.url).searchParams))),
@@ -98,6 +109,5 @@ export const handlers = [
 
   http.get('/api/images/:id/thumb', ({ params }) => imageResponse(str(params.id), true)),
   // 学習画像のサムネイル（sha256 指定）。モックでは sha を ID 代わりにサンプル SVG を返す
-  http.get('/api/library/images/:sha/thumb', ({ params }) => new HttpResponse(sampleSvg(str(params.sha), 4, 3, str(params.sha).slice(0, 8), 256), { headers: { 'Content-Type': 'image/svg+xml' } })),
   http.get('/api/images/:id/full', ({ params }) => imageResponse(str(params.id), false)),
 ];

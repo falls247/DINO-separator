@@ -77,3 +77,15 @@ def test_migrations_apply_in_order_once(tmp_path: Path) -> None:
         ]
         assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
     assert names[0] == "000_T0_init.sql" and len(names) == 4
+
+
+def test_stabilize_replaces_random_ids_and_timestamps() -> None:
+    from app.export_openapi import FIXED_TIMESTAMP, _stabilize
+
+    ids: dict[str, str] = {}
+    text = '{"a": "itm_aaaaaaaaaaaaaaaa", "b": "op_bbbbbbbbbbbbbbbb", "t": "2026-12-17T00:31:55.332444Z"}'
+    out = _stabilize(text, ids)
+    assert "itm_aaaa" not in out and "op_bbbb" not in out and ".332444" not in out
+    assert FIXED_TIMESTAMP in out
+    # 同じ ID は同じ連番、別ファイルでも ids を共有すれば対応が保たれる
+    assert _stabilize('"itm_aaaaaaaaaaaaaaaa"', ids) == '"itm_0000000000000001"'

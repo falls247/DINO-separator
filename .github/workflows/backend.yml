@@ -18,3 +18,6 @@ jobs:
       - run: uv run ruff check .
       - run: uv run mypy app
       - run: uv run pytest
+      # 契約（contracts/api_models.py）を変えて再生成を忘れた場合に落とす
+      - run: uv run python -m app.export_openapi
+      - run: git diff --exit-code -- openapi.json docs/samples

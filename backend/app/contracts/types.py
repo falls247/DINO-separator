@@ -127,6 +127,7 @@ class JobInfo:
     cancel_requested: bool = False  # 中止を受け付けた（次の進捗の報告で止まる）。メモリだけに持つ
     error: dict[str, str] | None = None  # {"code": ..., "message": ...}
     result: dict[str, Any] | None = None
+    seen: bool = False  # 終わった結果を画面に出した（DB の seen_at。未表示なら起動時に完了トーストを出す）
     created_at: datetime | None = None
     started_at: datetime | None = None
     finished_at: datetime | None = None

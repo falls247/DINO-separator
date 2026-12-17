@@ -3,7 +3,7 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ApiError, api, errorMessage } from '../../api/client';
-import { qk, useInboxList, useModels, useSettings, useTree } from '../../api/queries';
+import { qk, useInboxList, useLatestJob, useModels, useSettings, useTree } from '../../api/queries';
 import { isTerminal, type InboxItem, type InboxSort, type ItemFlag, type ItemStatus } from '../../api/types';
 import { ConfirmDialog } from '../../components/Dialog';
 import { FolderPicker } from '../../components/FolderPicker';
@@ -11,6 +11,7 @@ import { Badge, Button, inputCls, ProgressBar } from '../../components/ui';
 import { useDebounced } from '../../hooks/useDebounced';
 import { useElementWidth } from '../../hooks/useElementWidth';
 import { CancelJobButton, isCancelled } from '../../components/CancelJobButton';
+import { LastJobResult } from '../../components/LastJobResult';
 import { ProgressFacts } from '../../components/ProgressFacts';
 import { useJob } from '../../hooks/useJob';
 import { toast, useToasts, useUi } from '../../stores';
@@ -155,6 +156,8 @@ export function InboxPage() {
   /* ---------- 分類ジョブ ---------- */
   const classifyJobId = useUi((s) => s.jobs.classify);
   const setJob = useUi((s) => s.setJob);
+  const latestClassify = useLatestJob('classify');
+  const [dismissedJob, setDismissedJob] = useState<string | null>(null);
   const { job: classifyJob, via } = useJob(classifyJobId, (j) => {
     setJob('classify', null);
     void qc.invalidateQueries({ queryKey: qk.inbox });
@@ -420,6 +423,11 @@ export function InboxPage() {
               <ProgressFacts progress={classifyJob.progress} />
               {!isTerminal(classifyJob) && <CancelJobButton job={classifyJob} />}
             </div>
+          </div>
+        )}
+        {!classifyJobId && !classifyJob && latestClassify.data && latestClassify.data.id !== dismissedJob && (
+          <div className="max-w-xl">
+            <LastJobResult job={latestClassify.data} onDismiss={() => setDismissedJob(latestClassify.data?.id ?? null)} />
           </div>
         )}
         {upload.state && (

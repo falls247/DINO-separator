@@ -143,3 +143,20 @@ def test_host_and_origin_guard(
     p = TestClient(create_app(container, static_dir=dist), base_url="http://127.0.0.1:9000")
     assert p.get("/api/settings").status_code == 200
     assert p.get("/api/settings", headers={"Host": "127.0.0.1:8765"}).status_code == 403
+
+
+def test_latest_finished_job_api(container: Container) -> None:
+    client = TestClient(create_app(container, static_dir=Path("/nonexistent")))
+    assert client.get("/api/jobs/latest", params={"kind": "train"}).json() is None
+    assert client.get("/api/jobs/latest").status_code == 422  # kind は必須
+    runner = container.job_runner
+    jid = runner.submit("train", lambda _: {"n_failed": 1, "failures": [{"path": "a.png", "reason": "bad"}]})
+    for _ in range(300):
+        if runner.get(jid).state == "succeeded":  # type: ignore[union-attr]
+            break
+        threading.Event().wait(0.01)
+    body = client.get("/api/jobs/latest", params={"kind": "train"}).json()
+    assert body["id"] == jid and body["seen"] is False and body["result"]["n_failed"] == 1
+    assert client.post(f"/api/jobs/{jid}/seen").json()["seen"] is True
+    assert client.get("/api/jobs/latest", params={"kind": "train"}).json()["seen"] is True
+    assert client.post("/api/jobs/none/seen").status_code == 404

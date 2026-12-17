@@ -279,6 +279,7 @@ class JobResponse(BaseModel):
     cancel_requested: bool = False  # 中止を受け付け、止まるのを待っている
     error: JobError | None = None
     result: dict[str, Any] | None = None
+    seen: bool = False  # 終わった結果を画面に出した。false なら起動時に完了トーストを1回出す
     created_at: datetime | None = None
     started_at: datetime | None = None
     finished_at: datetime | None = None

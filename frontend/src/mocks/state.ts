@@ -32,6 +32,8 @@ export interface MockOptions {
   sse: boolean;
   /** ジョブの進行速度（2 で倍速） */
   speed: number;
+  /** true で、再読み込みのあいだに終わった未表示のジョブ（学習：成功と失敗画像、分類：再起動で中断）を初期状態に持つ */
+  finished: boolean;
 }
 
 export function parseOptions(search: string, env: Record<string, string | undefined> = {}): MockOptions {
@@ -45,6 +47,7 @@ export function parseOptions(search: string, env: Record<string, string | undefi
     models: Math.max(0, Math.floor(num('mock_models', 'VITE_MOCK_MODELS', 3))),
     sse: (p.get('mock_sse') ?? env.VITE_MOCK_SSE ?? '1') !== '0',
     speed: Math.max(0.1, num('mock_speed', 'VITE_MOCK_SPEED', 1)),
+    finished: (p.get('mock_finished') ?? env.VITE_MOCK_FINISHED ?? '0') === '1',
   };
 }
 
@@ -157,6 +160,7 @@ export class MockDb {
     this.ensureUnknownFolder();
     this.seedModels();
     this.seedItems();
+    if (options.finished) this.seedFinishedJobs();
   }
 
   /** 該当なし保存先が正解ルート配下なら、そのフォルダを木に含める（学習対象外の印つき）。 */
@@ -488,7 +492,36 @@ export class MockDb {
     return [...this.jobs.values()].map((j) => this.view(j)).filter((j) => j.state === 'queued' || j.state === 'running');
   }
 
+  /** 再読み込みのあいだに終わったジョブ（サーバー側に残っている想定）。 */
+  private past: Job[] = [];
+  private seenIds = new Set<string>();
+
+  private seedFinishedJobs() {
+    const at = Date.now() - 20 * 60_000;
+    const base = { cancel_requested: false, started_at: iso(at - 600_000), created_at: iso(at - 600_000), finished_at: iso(at) };
+    const done = { done: 1, total: 1 };
+    this.past.push(
+      { ...base, id: 'job_past_train', kind: 'train', state: 'succeeded', progress: { ...done, phase: 'evaluate' }, error: null, seen: false, result: { model_version: Math.max(0, ...this.models.map((m) => m.version)) + 1, n_images: 1200, n_failed: 2, failures: [{ path: '分類対象C/broken_001.png', reason: '画像として読み込めない' }, { path: '分類対象A/broken_002.png', reason: '画像として読み込めない' }] } },
+      { ...base, id: 'job_past_classify', kind: 'classify', state: 'failed', progress: { ...done, phase: 'predict' }, error: { code: 'JOB_FAILED', message: 'interrupted by server restart' }, seen: false, result: null },
+    );
+  }
+
+  latestJob(kind: string): Job | null {
+    const all = [...this.past, ...[...this.jobs.values()].map((j) => this.view(j))].filter((j) => j.kind === kind && (j.state === 'succeeded' || j.state === 'failed'));
+    all.sort((a, b) => String(a.finished_at).localeCompare(String(b.finished_at)));
+    const j = all.at(-1);
+    return j ? { ...j, seen: this.seenIds.has(j.id) } : null;
+  }
+
+  markJobSeen(id: string): Job {
+    const j = this.getJob(id);
+    if (j.state === 'succeeded' || j.state === 'failed') this.seenIds.add(id);
+    return { ...j, seen: this.seenIds.has(id) };
+  }
+
   getJob(id: string): Job {
+    const past = this.past.find((x) => x.id === id);
+    if (past) return { ...past, seen: this.seenIds.has(id) };
     const j = this.jobs.get(id);
     if (!j) throw new MockHttpError(404, 'NOT_FOUND', `ジョブ ${id} は存在しない`);
     return this.view(j);
@@ -537,6 +570,7 @@ export class MockDb {
       cancel_requested: j.cancelAt != null && !cancelled,
       error: cancelled ? { code: 'JOB_CANCELLED', message: 'cancelled by user' } : null,
       result: done ? this.resultOf(j) : null,
+      seen: this.seenIds.has(j.id),
       created_at: iso(j.createdAt),
       started_at: iso(j.createdAt + 100),
       finished_at: done ? iso(j.createdAt + j.durationMs) : cancelled ? iso(j.cancelAt ?? now) : null,

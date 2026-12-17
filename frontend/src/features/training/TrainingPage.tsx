@@ -1,10 +1,11 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useState } from 'react';
 import { api, errorMessage } from '../../api/client';
-import { qk, useModel, useModels, useSaveSettings, useSettings, useTrainSummary } from '../../api/queries';
+import { qk, useLatestJob, useModel, useModels, useSaveSettings, useSettings, useTrainSummary } from '../../api/queries';
 import { isTerminal, type Job, type ModelDetail } from '../../api/types';
 import { Badge, Button, Card, ErrorNote, inputCls, PageHeader, pct, ProgressBar } from '../../components/ui';
 import { CancelJobButton, isCancelled } from '../../components/CancelJobButton';
+import { LastJobResult } from '../../components/LastJobResult';
 import { ProgressFacts } from '../../components/ProgressFacts';
 import { useJob } from '../../hooks/useJob';
 import { toast, useUi } from '../../stores';
@@ -21,6 +22,7 @@ export function TrainingPage() {
   const models = useModels();
   const jobId = useUi((s) => s.jobs.train);
   const setJobId = useUi((s) => s.setJob);
+  const latest = useLatestJob('train');
   const [finished, setFinished] = useState<Job | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
 
@@ -82,11 +84,7 @@ export function TrainingPage() {
               </span>
             </div>
             {job && !finished && <JobProgress job={job} via={via} />}
-            {finished && (
-              <div className={`mt-3 rounded-md border px-3 py-2 ${finished.state === 'succeeded' ? 'border-ok bg-ok-soft text-ok' : isCancelled(finished) ? 'border-border bg-surface2 text-muted' : 'border-danger bg-danger-soft text-danger'}`} role="status">
-                {finished.state === 'succeeded' ? <FinishedSummary result={finished.result} /> : isCancelled(finished) ? '中止した。計算済みのハッシュと特徴は残っているので、次の学習は続きから計算する' : `失敗：${finished.error?.message ?? '不明なエラー'}`}
-              </div>
-            )}
+            {!running && (finished ?? latest.data) && <LastJobResult job={(finished ?? latest.data) as Job} />}
           </Card>
 
           {models.error && <ErrorNote error={models.error} onRetry={() => void models.refetch()} />}
@@ -111,15 +109,6 @@ function Sum({ label, v, unit }: { label: string; v: number; unit?: string }) {
         {unit && <span className="ml-0.5 text-xs font-normal">{unit}</span>}
       </dd>
     </div>
-  );
-}
-
-function FinishedSummary({ result }: { result: Job['result'] }) {
-  const r = (result ?? {}) as { model_version?: number; n_images?: number; n_failed?: number };
-  return (
-    <span>
-      完了：版 {r.model_version} を使用中にした（画像 {r.n_images?.toLocaleString()} 枚、読み込み失敗 {r.n_failed ?? 0} 件）
-    </span>
   );
 }
 

@@ -217,7 +217,7 @@ function Evaluation({ version }: { version: number }) {
       </table>
 
       <h3 className="mb-1 font-bold">混同行列</h3>
-      <ConfusionMatrix confusion={m.stage1.confusion} />
+      <ConfusionMatrix confusion={m.stage1.confusion} version={data.version} />
 
       <WarningSummary warnings={m.warnings} className="mt-4" />
     </Card>

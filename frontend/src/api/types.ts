@@ -19,6 +19,8 @@ export type ModelSummary = S['ModelSummary'];
 export type ModelDetail = S['ModelDetail'];
 export type TrainSummary = S['TrainSummary'];
 export type TrainMetrics = S['TrainMetrics'];
+export type CvResultsPage = S['CvResultsPage'];
+export type CvResultItem = S['CvResultItem'];
 export type UndoResponse = S['UndoResponse'];
 
 export type ItemStatus = InboxItem['status'];

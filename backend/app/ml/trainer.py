@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import time
 import uuid
@@ -38,6 +39,7 @@ from app.contracts.types import (
 )
 
 ARTIFACT_FILE = "model.joblib"
+CV_RESULTS_FILE = "cv_results.json"
 SEED = 0
 C_GRID = (10.0, 100.0, 1000.0)
 MAX_ITER = 150
@@ -144,6 +146,14 @@ def rank_destinations(
 
 
 # --------------------------------------------------------------------------- helpers
+def _rel_to_root(path: Path, root: Path) -> str:
+    for r in (root, root.resolve()):
+        try:
+            return path.relative_to(r).as_posix()
+        except ValueError:
+            continue
+    return path.as_posix()
+
 def _inv_weights(y: np.ndarray) -> dict[Any, float]:
     classes, counts = np.unique(y, return_counts=True)
     total = counts.sum()
@@ -171,13 +181,14 @@ def _percentile(values: np.ndarray, q: float, default: float) -> float:
 class _Image:
     """学習に使う1画像。"""
 
-    __slots__ = ("dest", "g", "idx", "sha", "target", "tiles")
+    __slots__ = ("abs_path", "dest", "g", "idx", "sha", "target", "tiles")
 
     def __init__(self, idx: int, s: TrainingSample, f: ImageFeatures) -> None:
         self.idx = idx
         self.sha = s.ref.sha256
         self.target = s.target
         self.dest = s.dest_path
+        self.abs_path = s.ref.abs_path
         self.g = np.asarray(f.global_vec, dtype=np.float32)
         t = np.asarray(f.tile_vecs, dtype=np.float32)
         self.tiles = (
@@ -243,6 +254,40 @@ class SklearnTrainer:
                 )
         images = [_Image(i, s, features[s.ref.sha256]) for i, s in enumerate(final)]
         return images, warns
+
+    def _write_cv_results(
+        self,
+        path: Path,
+        images: Sequence[_Image],
+        targets: Sequence[str],
+        pred_t: np.ndarray,
+        max_prob: np.ndarray,
+        max_sim: np.ndarray,
+        cands: Mapping[int, Sequence[Candidate]],
+    ) -> None:
+        """交差検証の画像ごとの結果（検証側の予測）を保存する。版のフォルダごと消える。"""
+        root = Path(self._s.library_root)
+        items = []
+        for k, im in enumerate(images):
+            items.append(
+                {
+                    "sha256": im.sha,
+                    "path": _rel_to_root(im.abs_path, root),
+                    "truth_target": im.target,
+                    "truth_dest": im.dest,
+                    "predicted_target": targets[int(pred_t[k])],
+                    "candidates": [
+                        {"path": c.path, "target": c.target, "score": round(c.score, 5)}
+                        for c in cands.get(k, ())
+                    ],
+                    "max_prob": round(float(max_prob[k]), 5),
+                    "max_sim": round(float(max_sim[k]), 5),
+                }
+            )
+        path.write_text(
+            json.dumps({"version": 1, "items": items}, ensure_ascii=False, separators=(",", ":")),
+            encoding="utf-8",
+        )
 
     # ---- public
     def fit(
@@ -424,6 +469,7 @@ class SklearnTrainer:
         top1_hits = 0
         s2_hits: dict[str, list[int]] = defaultdict(list)
         max_sim = np.zeros(n)
+        cv_cands: dict[int, list[Candidate]] = {}
         for tr, te in folds:
             fold_s2 = {t: build_stage2(t, tr) for t in targets}
             sim_mat = g_mat[te] @ g_mat[tr].T
@@ -437,6 +483,7 @@ class SklearnTrainer:
                     oof_p1[i], rows, targets, s2, ref_eval, second_stage, gw, 3
                 )
                 truth = im.dest if second_stage else im.target
+                cv_cands[int(i)] = cands
                 paths = [c.path for c in cands]
                 top1_hits += int(bool(paths) and paths[0] == truth)
                 top3_hits += int(truth in paths)
@@ -553,6 +600,9 @@ class SklearnTrainer:
         out_dir = Path(s.data_dir) / "models" / "_tmp" / f"fit-{uuid.uuid4().hex[:12]}"
         out_dir.mkdir(parents=True, exist_ok=True)
         joblib.dump(artifact, out_dir / ARTIFACT_FILE, compress=3)
+        self._write_cv_results(
+            out_dir / CV_RESULTS_FILE, images, targets, pred_t, max_prob, max_sim, cv_cands
+        )
         return ModelBundle(
             version=0,
             artifact_dir=out_dir,

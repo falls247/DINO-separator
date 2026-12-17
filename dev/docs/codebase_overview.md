@@ -59,6 +59,7 @@
 | `backend/scripts/make_tiny_dinov3.py` | 乱数初期化の小さな DINOv3（HF 形式）をフォルダに作る。実重みなしでパス指定と抽出の経路を確かめる | TB |
 | `backend/app/ml/trainer.py` | `SklearnTrainer`、成果物 `ClassifierArtifact`・`Stage2Model`、候補生成 `rank_destinations`・`combine_rows`（予測と共有） | TC |
 | `backend/app/ml/predictor.py` | `SklearnPredictor`（成果物を版ごとに LRU 3 件でキャッシュ） | TC |
+| `backend/app/ml/trainer.py` の `_write_cv_results` | 交差検証の画像ごとの結果を `cv_results.json`（版のフォルダ。sha256・正解ルートからの相対パス・正解・第1段の予測・上位3候補・最大確率・最大類似度）に書く。`api/models.py` の `GET /api/models/{v}/cv-results` が読む（ファイルなしの古い版は `available=false`）。`api/images.py` の `GET /api/library-images/{sha256}/thumb` は `LibraryStore.locate_training_image`（images テーブルから現在地を引く。ルート外・直下・隠し・除外・該当なし保存先・消えた画像は 404）で解決する | TC・TD |
 | `backend/app/ml/model_store.py` | `SqliteModelStore`（`data_dir/models/v{n}/{model.joblib, meta.json}`、models テーブル） | TC |
 | `backend/tests/unit/tc/bench_train.py` | 3,000 枚の学習時間の計測（pytest では実行しない） | TC |
 | `backend/app/store/fsops.py` | ファイル操作の土台。名前の予約（O_EXCL）、`move_without_overwrite`、唯一の削除関数 `remove_file_safely` | TD |
@@ -154,9 +155,10 @@
 | `tests/unit/td/test_files_safety.py` | 上書きしない・連番、範囲外の保存先の拒否、別ドライブ移動、取り消しの正常系と失敗系、削除箇所が1つだけであること、リンク先のフォルダへの保存と取り消し（学習にリンク名で1回だけ出て再ハッシュしない）、temp を指すリンクへの保存の拒否 |
 | `tests/unit/td/test_library.py` | 走査（多階層・壊れた画像・隠しファイル・日本語名）、除外の継承、該当なし保存先の除外、保存した画像が次の学習用サンプルに入る、中断した走査のハッシュが残る、同時の走査で二重に計算しない、ツリー・要約がファイルを開かずロックで待たない、phase=scan の進捗、正解ルートを切り替えて戻してもハッシュを再計算しない、除外フォルダの中身を学習の走査で読まない（ツリーには出る）、走査の進捗（一覧作成 → ハッシュ計算、最後に done == total、計算済み・失敗・バイト数）、正解ルートの外を指すリンクを辿る（同じ先・上位・temp・中を指すリンクは辿らない） |
 | `tests/unit/td/test_inbox_images.py` | アップロード（連番・形式不一致・上限超過）、一覧の絞り込み、サムネイル |
-| `tests/unit/tc/test_tc.py` | 合成データでの正解率、サブフォルダが独立した候補になる、少数クラスの k 近傍法、unknown・mixed、再現性、版管理 |
+| `tests/unit/td/test_library_thumb.py` | 正解ルートのサムネイル API：学習対象だけ返す、ルート外・直下・隠し・除外・消えた画像は 404、移動後は新しい場所で返す |
+| `tests/unit/tc/test_tc.py` | 合成データでの正解率、cv_results.json の保存と `cv-results` API（絞り込み・並び順・ページング・古い版）、サブフォルダが独立した候補になる、少数クラスの k 近傍法、unknown・mixed、再現性、版管理 |
 | `tests/integration/test_pipeline_e2e.py` | 除外 → 学習 → アップロード → 分類 → 保存 → 再学習、キャッシュの再利用、stale と再分類、版の切り替え、取り消し後の再分類、設定変更で使用不可、MODEL_NOT_READY、応答の型、学習ジョブの進捗が scan → extract の順で内訳が合う、実行中のジョブの一覧 API、ハッシュ計算中の中止で計算済みのハッシュが残り版を作らず、モデルを外す |
-| `frontend/src/**/*.test.ts(x)` | 設定画面の対象外フォルダ欄の追加・削除、進捗の内訳の表示文、ツリーのチェック連動、ライブラリ読込み中の不定進捗と経過秒、選択状態、キー割り当て、グリッド移動、保留率の目安、設定エラーの分解、画像の URL が中身のハッシュで変わる、保存先選択のツリーの開閉（▶ で保存しない、→ ← の開閉と親への移動、第1候補の祖先を開く、検索で閉じたフォルダも出る）、学習警告の集約 |
+| `frontend/src/**/*.test.ts(x)` | 混同行列のセル選択（画像一覧・古い版の案内・見つからない・0 件のセル）、設定画面の対象外フォルダ欄の追加・削除、進捗の内訳の表示文、ツリーのチェック連動、ライブラリ読込み中の不定進捗と経過秒、選択状態、キー割り当て、グリッド移動、保留率の目安、設定エラーの分解、画像の URL が中身のハッシュで変わる、保存先選択のツリーの開閉（▶ で保存しない、→ ← の開閉と親への移動、第1候補の祖先を開く、検索で閉じたフォルダも出る）、学習警告の集約 |
 | `frontend/e2e/flow.spec.ts` | 除外設定 → 学習 → アップロード → 分類 → 保存 → 取り消し（モック） |
 | `frontend/e2e-real/flow.spec.ts` | 実バックエンドで、上の流れに加えて該当なし保存と取り消し、ファイルが実際に移動・復元されること |
 | `frontend/e2e-real/persist.spec.ts` | バックエンドの再起動後も配色・除外・該当なし保存先が config.toml に残り、`/` の静的配信で画面に反映される |

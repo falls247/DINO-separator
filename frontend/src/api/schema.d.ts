@@ -171,6 +171,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/models/{version}/cv-results": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Cv Results
+         * @description 交差検証の画像ごとの結果。truth・predicted は分類対象名（混同行列の行・列）で絞る。
+         *
+         *     正解と予測が同じセル（対角）は最大確率の低い順、それ以外は高い順（確信して間違えたものから）。
+         */
+        get: operations["read_cv_results"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/models/{version}/activate": {
         parameters: {
             query?: never;
@@ -358,6 +380,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/library-images/{sha256}/thumb": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Library Thumbnail
+         * @description 正解ルートの画像のサムネイル。場所は images テーブルから引く（パスは受け取らない）。
+         */
+        get: operations["read_library_thumbnail"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/images/{item_id}/full": {
         parameters: {
             query?: never;
@@ -515,6 +557,52 @@ export interface components {
             path: string;
             /** Created */
             created: boolean;
+        };
+        /** CvCandidate */
+        CvCandidate: {
+            /** Path */
+            path: string;
+            /** Target */
+            target: string;
+            /** Score */
+            score: number;
+        };
+        /**
+         * CvResultItem
+         * @description 交差検証での1画像の結果（学習時の検証側の予測）。
+         */
+        CvResultItem: {
+            /** Sha256 */
+            sha256: string;
+            /** Path */
+            path: string;
+            /** Truth Target */
+            truth_target: string;
+            /** Truth Dest */
+            truth_dest: string;
+            /** Predicted Target */
+            predicted_target: string;
+            /** Candidates */
+            candidates: components["schemas"]["CvCandidate"][];
+            /** Max Prob */
+            max_prob: number;
+            /** Max Sim */
+            max_sim: number;
+        };
+        /** CvResultsPage */
+        CvResultsPage: {
+            /** Version */
+            version: number;
+            /** Available */
+            available: boolean;
+            /** Total */
+            total: number;
+            /** Page */
+            page: number;
+            /** Page Size */
+            page_size: number;
+            /** Items */
+            items: components["schemas"]["CvResultItem"][];
         };
         /** CvScores */
         CvScores: {
@@ -1881,6 +1969,87 @@ export interface operations {
             };
         };
     };
+    read_cv_results: {
+        parameters: {
+            query?: {
+                truth?: string | null;
+                predicted?: string | null;
+                page?: number;
+                page_size?: number;
+            };
+            header?: never;
+            path: {
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CvResultsPage"];
+                };
+            };
+            /** @description 入力が不正、またはパスが範囲外 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 対象が存在しない */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 状態が合わない（MODEL_NOT_READY、UNKNOWN_DEST_NOT_SET、UNDO_NOT_POSSIBLE） */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description ファイルが大きすぎる */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 入力検証エラー（VALIDATION_ERROR）、学習データ不足（NOT_ENOUGH_DATA） */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 想定外のエラー */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
     activate_model: {
         parameters: {
             query?: never;
@@ -2659,6 +2828,83 @@ export interface operations {
             header?: never;
             path: {
                 item_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 画像 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/webp": unknown;
+                    "image/*": unknown;
+                };
+            };
+            /** @description 入力が不正、またはパスが範囲外 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 対象が存在しない */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 状態が合わない（MODEL_NOT_READY、UNKNOWN_DEST_NOT_SET、UNDO_NOT_POSSIBLE） */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description ファイルが大きすぎる */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 入力検証エラー（VALIDATION_ERROR）、学習データ不足（NOT_ENOUGH_DATA） */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 想定外のエラー */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    read_library_thumbnail: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sha256: string;
             };
             cookie?: never;
         };

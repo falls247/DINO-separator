@@ -227,3 +227,44 @@ def test_models_api(store_env) -> None:  # type: ignore[no-untyped-def]
     assert r.status_code == 200 and r.json()["active"] is True and calls == [1]
     sig[0] = FeatureSignature("x", 1)
     assert c.post("/api/models/1/activate").status_code == 409
+
+
+def test_cv_results_saved_and_served(store_env) -> None:  # type: ignore[no-untyped-def]
+    store, settings, _, bundle = store_env
+    m = TrainMetrics.model_validate(bundle.metrics)
+    assert (bundle.artifact_dir / "cv_results.json").is_file()
+    v1 = store.save(clone(settings, bundle))
+    assert (v1.artifact_dir / "cv_results.json").is_file()  # 版のフォルダに入る
+    # 古い版（cv_results.json なし）
+    old = clone(settings, bundle)
+    (old.artifact_dir / "cv_results.json").unlink()
+    store.save(old)
+
+    app = FastAPI()
+    app.include_router(models_api.router)
+    app.dependency_overrides[get_model_store] = lambda: store
+    app.dependency_overrides[get_prediction_writer] = lambda: None
+
+    @app.exception_handler(AppError)
+    def _h(_: Request, e: AppError) -> JSONResponse:
+        return JSONResponse({"code": e.code, "message": e.message}, status_code=e.status_code)
+
+    c = TestClient(app)
+    allr = c.get("/api/models/1/cv-results", params={"page_size": 200}).json()
+    assert allr["available"] and allr["total"] == m.n_samples
+    it = allr["items"][0]
+    assert len(it["sha256"]) == 64 and 1 <= len(it["candidates"]) <= 3
+    assert {"path", "truth_target", "truth_dest", "predicted_target", "max_prob", "max_sim"} <= it.keys()
+    # 対角は確率の低い順、非対角は高い順。件数は混同行列と一致する
+    labels, mat = m.stage1.confusion.labels, m.stage1.confusion.matrix
+    diag = c.get("/api/models/1/cv-results", params={"truth": "A", "predicted": "A"}).json()
+    assert diag["total"] == mat[labels.index("A")][labels.index("A")]
+    probs = [i["max_prob"] for i in diag["items"]]
+    assert probs == sorted(probs)
+    paged = c.get("/api/models/1/cv-results", params={"truth": "A", "page": 2, "page_size": 5}).json()
+    assert len(paged["items"]) == 5 and paged["total"] == 20
+    assert all(i["truth_target"] == "A" for i in paged["items"])
+    # 古い版は壊れず available=false、存在しない版は 404
+    gone = c.get("/api/models/2/cv-results").json()
+    assert gone["available"] is False and gone["items"] == [] and gone["total"] == 0
+    assert c.get("/api/models/9/cv-results").status_code == 404

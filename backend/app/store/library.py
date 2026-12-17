@@ -357,6 +357,31 @@ class LibraryStore:
         return scan
 
     # -------------------------------------------------------------- 除外
+    def locate_training_image(self, sha256: str) -> Path | None:
+        """sha256 の画像の現在の場所。正解ルートの中で学習対象のものだけ（移動・削除・除外済みは None）。"""
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                "SELECT path FROM images WHERE sha256 = ? ORDER BY path", (sha256,)
+            ).fetchall()
+        root = self._root()
+        excluded = self.excluded_set()
+        unknown = self._unknown_rel(root)
+        skip = excluded | ({unknown} if unknown is not None else set())
+        for row in rows:
+            path = Path(row["path"])
+            try:
+                rel = self._guard.to_library_rel(path)
+            except AppError:
+                continue
+            parts = rel.split("/")
+            if len(parts) < 2 or any(is_hidden(p) for p in parts):
+                continue  # 正解ルート直下（分類対象に属さない）・隠しは学習対象外
+            if _covered("/".join(parts[:-1]), skip):
+                continue
+            if path.is_file():
+                return path
+        return None
+
     def excluded_set(self) -> set[str]:
         return {p for p in (normalize_rel(x) for x in self._settings.excluded_paths()) if p}
 

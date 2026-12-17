@@ -18,10 +18,18 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import BinaryIO
 
-from app.contracts.api_models import CandidateOut, InboxCounts, InboxItem, SortKey
+from app.contracts.api_models import (
+    CandidateOut,
+    InboxCounts,
+    InboxItem,
+    NeighborOut,
+    PredictionDetailOut,
+    SortKey,
+    TileTargetOut,
+)
 from app.contracts.errors import AppError
 from app.contracts.interfaces import PathGuard, PredictionReader, Settings
-from app.contracts.types import ImageRef, Prediction
+from app.contracts.types import ImageRef, Prediction, PredictionDetail
 from app.store.db import Database
 from app.store.fsops import (
     CHUNK,
@@ -370,11 +378,32 @@ def _to_item(r: sqlite3.Row, p: Prediction | None) -> InboxItem:
             "hold_reason": r["hold_reason"],
             "flags": sorted(f for f in (p.flags if p else ()) if f in KNOWN_FLAGS),
             "candidates": [
-                CandidateOut(path=c.path, target=c.target, score=c.score)
+                CandidateOut(
+                    path=c.path,
+                    target=c.target,
+                    score=c.score,
+                    score1=c.score1,
+                    score2=c.score2,
+                    stage2_method=c.stage2_method,
+                )
                 for c in (p.candidates if p else [])
             ],
+            "detail": _detail_out(p.detail) if p and p.detail else None,
             "model_version": p.model_version if p else None,
             "stale": p.stale if p else False,
             "added_at": r["added_at"],
         }
+    )
+
+
+def _detail_out(d: PredictionDetail) -> PredictionDetailOut:
+    return PredictionDetailOut(
+        max_prob=d.max_prob,
+        max_sim=d.max_sim,
+        tau1=d.tau1,
+        tau2=d.tau2,
+        tile_targets=[TileTargetOut(target=t, prob=p) for t, p in d.tile_targets],
+        neighbors=[
+            NeighborOut(sha256=n.sha256, dest=n.dest, similarity=n.similarity) for n in d.neighbors
+        ],
     )

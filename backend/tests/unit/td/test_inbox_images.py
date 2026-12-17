@@ -199,3 +199,60 @@ def test_sync_hashes_outside_write_transaction(env: Env, monkeypatch: pytest.Mon
     monkeypatch.setattr(inbox_mod, "sha256_file", probe)
     assert env.inbox().sync() == (2, 0)
     assert probed == [True, True]
+
+
+def test_prediction_detail_roundtrip_and_legacy(env: Env) -> None:
+    """内訳は保存して復元できる。内訳のない古い行（detail NULL・旧形式の候補 JSON）も読める。"""
+    import json
+
+    from app.contracts.types import Neighbor, PredictionDetail
+    from app.pipeline.predictions import SqlitePredictionStore
+
+    c = env.container
+    store = SqlitePredictionStore(c.db, c.inbox_index)
+    det = PredictionDetail(0.9, 0.8, 0.6, 0.5, [("A", 0.9)], [Neighbor("a" * 64, "A/x", 0.8)])
+    store.put(
+        "new",
+        Prediction([Candidate("A/x", "A", 0.5, 0.9, 0.55, "knn")], frozenset(), 1, False, det),
+    )
+    store.put("old", Prediction([Candidate("A", "A", 0.5)], frozenset(), 1))
+    with c.db.transaction() as conn:  # 旧形式：候補に内訳キーなし、detail 列は NULL
+        conn.execute(
+            "UPDATE predictions SET candidates=?, detail=NULL WHERE item_id='old'",
+            (json.dumps([{"path": "A", "target": "A", "score": 0.5}]),),
+        )
+    got = store.get_many(["new", "old"])
+    assert got["new"].detail == det and got["new"].candidates[0].score2 == 0.55
+    assert got["old"].detail is None and got["old"].candidates[0].score1 is None
+
+
+def test_library_thumb_by_sha(env: Env) -> None:
+    from app.store.fsops import sha256_file
+
+    src = make_image(env.library / "A" / "x.png", seed=5)
+    env.lib_store().scan(hash_missing=True)
+    sha = sha256_file(src)
+    r = env.client.get(f"/api/library/images/{sha}/thumb")
+    assert r.status_code == 200 and r.headers["content-type"] == "image/webp"
+    assert env.client.get(f"/api/library/images/{'0' * 64}/thumb").status_code == 404
+    assert env.client.get("/api/library/images/not-a-sha/thumb").status_code in (400, 422)
+
+
+def test_list_1000_items_with_detail_is_fast(env: Env) -> None:
+    """内訳（候補3件・似ている学習画像5枚）つきの 1,000 件でも一覧は 300 ミリ秒以内。"""
+    from app.contracts.types import Neighbor, PredictionDetail
+    from app.pipeline.predictions import SqlitePredictionStore
+
+    for i in range(1000):
+        make_image(env.temp / f"img{i:04d}.png", i, size=(8, 8))
+    env.client.post("/api/inbox/rescan")
+    store = SqlitePredictionStore(env.container.db, env.container.inbox_index)
+    det = PredictionDetail(
+        0.9, 0.8, 0.6, 0.5, [("A", 0.9), ("B", 0.8)], [Neighbor("a" * 64, "A/x", 0.8)] * 5
+    )
+    cands = [Candidate(f"A/{k}", "A", 0.3, 0.9, 0.33, "knn") for k in range(3)]
+    for it in env.client.get("/api/inbox", params={"page_size": 1000}).json()["items"]:
+        store.put(it["id"], Prediction(cands, frozenset({"mixed"}), 1, False, det))
+    best = min(_timed(env) for _ in range(3))
+    print(f"inbox list 1000 items with detail: {best * 1000:.0f} ms")
+    assert best < 0.3

@@ -3,6 +3,7 @@ import type { InboxItem } from '../../api/types';
 import { imageUrl } from '../../api/client';
 import { holdRate } from '../training/holdRate';
 import { buildRows, flatOrder, neighbour, nextCursorAfter } from './grid';
+import { breakdownText, tileSummary, unknownReasons } from './explain';
 import { resolveKey } from './keymap';
 import { EMPTY_SEL, extendSel, pruneSel, selectOnly, targetIds, toggleSel } from './selection';
 
@@ -91,5 +92,21 @@ describe('imageUrl', () => {
     const after = imageUrl.thumb({ id: 'itm_1', sha256: 'b'.repeat(64) });
     expect(before).not.toBe(after);
     expect(before).toBe(`/api/images/itm_1/thumb?v=${'a'.repeat(16)}`);
+  });
+});
+
+describe('スコアの内訳と判定根拠', () => {
+  const d = { max_prob: 0.42, max_sim: 0.3, tau1: 0.5, tau2: 0.45, tile_targets: [{ target: 'B', prob: 0.9 }, { target: 'A', prob: 0.8 }, { target: 'A', prob: 0.7 }], neighbors: [] };
+
+  it('内訳は第1段×第2段と方式を示し、古い結果（内訳なし）では出さない', () => {
+    expect(breakdownText({ path: 'A/x', target: 'A', score: 0.5, score1: 0.9, score2: 0.5, stage2_method: 'knn' })).toBe('分類対象 90.0% × 50.0%（第2段: k 近傍法）');
+    expect(breakdownText({ path: 'A', target: 'A', score: 0.9, score1: 0.9, score2: null, stage2_method: 'none' })).toBe('分類対象 90.0%（第2段: なし）');
+    expect(breakdownText({ path: 'A', target: 'A', score: 0.9 })).toBeNull();
+  });
+
+  it('該当なしの根拠は τ1・τ2 の下回った方だけを挙げ、混在はタイルの分類対象を多い順に数える', () => {
+    expect(unknownReasons(d)).toHaveLength(2);
+    expect(unknownReasons({ ...d, max_sim: 0.9 })).toEqual(['最大確率 42.0% が τ1（50.0%）未満']);
+    expect(tileSummary(d)).toEqual([{ target: 'A', count: 2 }, { target: 'B', count: 1 }]);
   });
 });

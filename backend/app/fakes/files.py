@@ -14,7 +14,7 @@ from app.contracts.types import (
     ProgressFn,
     TrainingSample,
 )
-from app.fakes.ml import FAKE_CANDIDATES
+from app.fakes.ml import FAKE_CANDIDATES, FAKE_DETAIL
 
 
 def _sha(n: int) -> str:
@@ -120,6 +120,7 @@ class FakePredictionStore:
             flags=frozenset(),
             model_version=self._model_version,
             stale=self._default_stale,
+            detail=FAKE_DETAIL,
         )
 
     def get_many(self, item_ids: Sequence[str]) -> dict[str, Prediction]:

@@ -637,10 +637,24 @@ export class MockDb {
     const cands: Candidate[] = paths.map((p, i) => {
       const score = i === 0 ? top : Math.round(rest * (i === 1 ? 1 : 0.4) * 1000) / 1000;
       if (i === 1) rest = rest * 0.5;
-      return { path: p, target: p.split('/')[0] as string, score };
+      // 内訳は score = score1 × score2 になるように作る（第2段なしは score2 = null）
+      const tgt = p.split('/')[0] as string;
+      const hasSub = p.includes('/');
+      const score1 = hasSub ? Math.min(1, Math.round(Math.sqrt(score) * 1000) / 1000) : score;
+      const score2 = hasSub ? Math.round((score / Math.max(score1, 0.001)) * 1000) / 1000 : null;
+      return { path: p, target: tgt, score, score1, score2, stage2_method: hasSub ? (i % 2 ? 'logreg' : 'knn') : 'none' };
     });
     cands.sort((a, b) => b.score - a.score);
     it.candidates = cands;
+    const unknown = flags.includes('unknown');
+    it.detail = {
+      max_prob: unknown ? Math.round(top * 1000) / 1000 : Math.min(0.99, Math.round((top + 0.1) * 1000) / 1000),
+      max_sim: unknown ? 0.31 : 0.84,
+      tau1: 0.5,
+      tau2: 0.45,
+      tile_targets: flags.includes('mixed') ? paths.slice(0, 2).map((p, i) => ({ target: p.split('/')[0] as string, prob: 0.9 - i * 0.1 })) : [],
+      neighbors: cands.slice(0, 5).concat(cands).slice(0, 5).map((c, i) => ({ sha256: `${hashString(it.id + i).toString(16).padStart(8, '0')}`.repeat(8), dest: c.path, similarity: Math.round((0.9 - i * 0.05) * 1000) / 1000 })),
+    };
     it.flags = flags;
     it.model_version = modelVersion;
     it.stale = false;

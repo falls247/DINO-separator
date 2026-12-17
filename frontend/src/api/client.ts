@@ -83,6 +83,8 @@ function qs(params: Record<string, string | number | undefined>): string {
 type ImageKey = { id: string; sha256: string };
 const imagePath = (it: ImageKey, kind: 'thumb' | 'full') =>
   `/api/images/${encodeURIComponent(it.id)}/${kind}?v=${encodeURIComponent(it.sha256.slice(0, 16))}`;
+/** 学習画像（正解ルート配下）のサムネイル。内容ハッシュで引くので URL は不変で、キャッシュしてよい。 */
+export const libraryThumbUrl = (sha256: string) => `/api/library/images/${encodeURIComponent(sha256)}/thumb`;
 export const imageUrl = {
   thumb: (it: ImageKey) => imagePath(it, 'thumb'),
   full: (it: ImageKey) => imagePath(it, 'full'),

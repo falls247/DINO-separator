@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import mimetypes
+import re
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request, Response
@@ -57,3 +59,33 @@ def read_full_image(
     if _not_modified(request, etag):
         return Response(status_code=304, headers=headers)
     return FileResponse(path, media_type=media, headers=headers)
+
+
+_SHA_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+@router.get("/library/images/{sha256}/thumb", response_class=Response, responses=_IMG)
+def read_library_thumbnail(
+    sha256: str, request: Request, c: Container = Depends(get_container)
+) -> Response:
+    """学習画像（正解ルート配下）のサムネイル。分類結果の「似ている学習画像」に使う。"""
+    sha = sha256.lower()
+    if not _SHA_RE.match(sha):
+        raise AppError("INVALID_IMAGE", "invalid sha256")
+    etag = f'"{sha}-t"'
+    headers = {"Cache-Control": CACHE_CONTROL, "ETag": etag}
+    if _not_modified(request, etag):
+        return Response(status_code=304, headers=headers)
+    root = c.settings.library_root.resolve()
+    with c.db.connect() as conn:
+        rows = conn.execute("SELECT path FROM images WHERE sha256=?", (sha,)).fetchall()
+    for r in rows:
+        path = Path(r["path"])
+        try:
+            ok = path.is_file() and path.resolve().is_relative_to(root)
+        except OSError:
+            ok = False
+        if ok:
+            thumb = get_thumbnail(path, sha, c.settings.data_dir)
+            return FileResponse(thumb, media_type="image/webp", headers=headers)
+    raise AppError("NOT_FOUND", f"image not found: {sha}")

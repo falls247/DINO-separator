@@ -97,5 +97,7 @@ export const handlers = [
   }),
 
   http.get('/api/images/:id/thumb', ({ params }) => imageResponse(str(params.id), true)),
+  // 学習画像のサムネイル（sha256 指定）。モックでは sha を ID 代わりにサンプル SVG を返す
+  http.get('/api/library/images/:sha/thumb', ({ params }) => new HttpResponse(sampleSvg(str(params.sha), 4, 3, str(params.sha).slice(0, 8), 256), { headers: { 'Content-Type': 'image/svg+xml' } })),
   http.get('/api/images/:id/full', ({ params }) => imageResponse(str(params.id), false)),
 ];

@@ -78,6 +78,31 @@ class Candidate:
     path: str  # 振り分け先の相対パス
     target: str
     score: float  # 0〜1
+    # 内訳。score = score1 × score2（第2段なしは score2 = None）。内訳のない古い結果は全て None
+    score1: float | None = None  # 第1段（分類対象）の確率
+    score2: float | None = None  # 第2段（振り分け先）の確率
+    stage2_method: str | None = None  # "logreg" | "knn" | "none"
+
+
+@dataclass(frozen=True)
+class Neighbor:
+    """分類した画像に似ている学習画像。"""
+
+    sha256: str
+    dest: str  # 振り分け先（相対パス）
+    similarity: float
+
+
+@dataclass(frozen=True)
+class PredictionDetail:
+    """候補の判定根拠。"unknown"・"mixed" の理由と、似ている学習画像を持つ。"""
+
+    max_prob: float  # 第1段の最大確率（τ1 と比べる）
+    max_sim: float  # 学習画像との最大類似度（τ2 と比べる）
+    tau1: float
+    tau2: float
+    tile_targets: list[tuple[str, float]] = field(default_factory=list)  # タイルごとの第1候補と確率
+    neighbors: list[Neighbor] = field(default_factory=list)  # 類似度の降順
 
 
 @dataclass(frozen=True)
@@ -99,6 +124,7 @@ class Prediction:
     flags: frozenset[str]  # "unknown"、"mixed"
     model_version: int
     stale: bool = False  # 分類器の版が変わり、再分類が必要
+    detail: PredictionDetail | None = None  # 古い結果では None
 
 
 @dataclass(frozen=True)
@@ -127,7 +153,9 @@ class JobInfo:
     cancel_requested: bool = False  # 中止を受け付けた（次の進捗の報告で止まる）。メモリだけに持つ
     error: dict[str, str] | None = None  # {"code": ..., "message": ...}
     result: dict[str, Any] | None = None
-    seen: bool = False  # 終わった結果を画面に出した（DB の seen_at。未表示なら起動時に完了トーストを出す）
+    seen: bool = (
+        False  # 終わった結果を画面に出した（DB の seen_at。未表示なら起動時に完了トーストを出す）
+    )
     created_at: datetime | None = None
     started_at: datetime | None = None
     finished_at: datetime | None = None

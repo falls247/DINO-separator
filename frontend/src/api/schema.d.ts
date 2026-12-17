@@ -375,6 +375,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/library/images/{sha256}/thumb": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Library Thumbnail
+         * @description 学習画像（正解ルート配下）のサムネイル。分類結果の「似ている学習画像」に使う。
+         */
+        get: operations["read_library_thumbnail"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/train": {
         parameters: {
             query?: never;
@@ -443,6 +463,12 @@ export interface components {
             target: string;
             /** Score */
             score: number;
+            /** Score1 */
+            score1?: number | null;
+            /** Score2 */
+            score2?: number | null;
+            /** Stage2 Method */
+            stage2_method?: ("logreg" | "knn" | "none") | null;
         };
         /** ClassCount */
         ClassCount: {
@@ -604,6 +630,7 @@ export interface components {
             flags?: ("unknown" | "mixed")[];
             /** Candidates */
             candidates?: components["schemas"]["CandidateOut"][];
+            detail?: components["schemas"]["PredictionDetailOut"] | null;
             /** Model Version */
             model_version?: number | null;
             /**
@@ -840,6 +867,18 @@ export interface components {
             /** Model Id */
             model_id: string;
         };
+        /**
+         * NeighborOut
+         * @description 分類した画像に似ている学習画像。サムネイルは GET /api/library/images/{sha256}/thumb。
+         */
+        NeighborOut: {
+            /** Sha256 */
+            sha256: string;
+            /** Dest */
+            dest: string;
+            /** Similarity */
+            similarity: number;
+        };
         /** Operation */
         Operation: {
             /** Id */
@@ -904,6 +943,25 @@ export interface components {
             /** Support */
             support: number;
         };
+        /**
+         * PredictionDetailOut
+         * @description 候補の判定根拠。「該当なし」は max_prob < tau1 または max_sim < tau2、
+         *     「混在」は tile_targets（タイルごとの第1候補）で示す。neighbors は類似度の降順。
+         */
+        PredictionDetailOut: {
+            /** Max Prob */
+            max_prob: number;
+            /** Max Sim */
+            max_sim: number;
+            /** Tau1 */
+            tau1: number;
+            /** Tau2 */
+            tau2: number;
+            /** Tile Targets */
+            tile_targets?: components["schemas"]["TileTargetOut"][];
+            /** Neighbors */
+            neighbors?: components["schemas"]["NeighborOut"][];
+        };
         /** RescanResponse */
         RescanResponse: {
             /** Added */
@@ -961,6 +1019,13 @@ export interface components {
             tau1: number;
             /** Tau2 */
             tau2: number;
+        };
+        /** TileTargetOut */
+        TileTargetOut: {
+            /** Target */
+            target: string;
+            /** Prob */
+            prob: number;
         };
         /** TrainMetrics */
         TrainMetrics: {
@@ -2736,6 +2801,83 @@ export interface operations {
             header?: never;
             path: {
                 item_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 画像 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/webp": unknown;
+                    "image/*": unknown;
+                };
+            };
+            /** @description 入力が不正、またはパスが範囲外 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 対象が存在しない */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 状態が合わない（MODEL_NOT_READY、UNKNOWN_DEST_NOT_SET、UNDO_NOT_POSSIBLE） */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description ファイルが大きすぎる */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 入力検証エラー（VALIDATION_ERROR）、学習データ不足（NOT_ENOUGH_DATA） */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 想定外のエラー */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    read_library_thumbnail: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sha256: string;
             };
             cookie?: never;
         };

@@ -81,7 +81,7 @@ class Candidate:
     # 内訳。score = score1 × score2（第2段なしは score2 = None）。内訳のない古い結果は全て None
     score1: float | None = None  # 第1段（分類対象）の確率
     score2: float | None = None  # 第2段（振り分け先）の確率
-    stage2_method: str | None = None  # "logreg" | "knn" | "none"
+    stage2_method: str | None = None  # "logreg" | "knn" | "none" | "mlp"
 
 
 @dataclass(frozen=True)

@@ -94,6 +94,7 @@ const DEFAULT_SETTINGS: SettingsBody = {
     train_with_tiles: false,
     global_weight: 0.5,
     mixed_confidence: 0.7,
+    head: 'mlp',
   },
   extractor: { model_id: 'facebook/dinov3-vitl16-pretrain-lvd1689m', model_path: null, long_side: 768, tile_overlap: 0.2, min_short_side: 224, batch_size: 8 },
   upload: { max_size_mb: 50 },
@@ -354,6 +355,7 @@ export class MockDb {
       n_images: nImages,
       accuracy: metrics.accuracy,
       top3_accuracy: metrics.top3_accuracy,
+      head: metrics.head ?? null,
       active,
       usable: true,
       unusable_reason: null,
@@ -365,6 +367,7 @@ export class MockDb {
 
   private makeMetrics(seed: number, nImages: number): TrainMetrics {
     const rnd = mulberry32(seed * 7919);
+    const head = this.settings.classifier.head ?? 'mlp';
     const trainable = [...this.folders].filter((p) => this.isTrainable(p) && (this.counts.get(p) ?? 0) > 0);
     const targets = [...new Set(trainable.map((p) => p.split('/')[0] as string))];
     const support = (t: string) => trainable.filter((p) => p === t || p.startsWith(t + '/')).reduce((s, p) => s + (this.counts.get(p) ?? 0), 0);
@@ -387,7 +390,7 @@ export class MockDb {
     const stage2 = targets.map((t) => {
       const subs = trainable.filter((p) => p.startsWith(t + '/'));
       const min = this.settings.classifier.min_class_size ?? 5;
-      const method = (subs.length < 2 ? 'none' : subs.some((p) => (this.counts.get(p) ?? 0) < min) ? 'knn' : 'logreg') as 'logreg' | 'knn' | 'none';
+      const method = (subs.length < 2 ? 'none' : head === 'mlp' ? 'mlp' : subs.some((p) => (this.counts.get(p) ?? 0) < min) ? 'knn' : 'logreg') as 'logreg' | 'knn' | 'none' | 'mlp';
       return { target: t, method, n_classes: subs.length, accuracy: subs.length >= 2 ? 0.8 + rnd() * 0.17 : null };
     });
     const maxProb: number[] = [];
@@ -398,6 +401,7 @@ export class MockDb {
     }
     const round = (x: number) => Math.round(x * 1000) / 1000;
     return {
+      head,
       n_samples: nImages,
       n_targets: targets.length,
       n_destinations: trainable.length,

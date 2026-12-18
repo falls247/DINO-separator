@@ -46,7 +46,7 @@ export function TargetTable({ metrics, minSize }: { metrics: ModelDetail['metric
                 <td className="py-1 text-right">{r.support.toLocaleString()}</td>
                 <td className="py-1 pl-4">
                   {r.method ? (
-                    <Badge tone={r.method === 'knn' ? 'warn' : r.method === 'logreg' ? 'accent' : 'neutral'} title={METHOD_HINT[r.method]}>
+                    <Badge tone={r.method === 'knn' ? 'warn' : r.method === 'logreg' || r.method === 'mlp' ? 'accent' : 'neutral'} title={METHOD_HINT[r.method]}>
                       {METHOD_LABEL[r.method]}
                     </Badge>
                   ) : (

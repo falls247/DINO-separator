@@ -5,5 +5,7 @@
   {"name": "V2-cls", "output": "cls"},
   {"name": "V2-patch", "output": "patch_mean"},
   {"name": "V3-tiles", "train_with_tiles": true},
+  {"name": "mlp", "head": "mlp"},
+  {"name": "mlp-tiles", "head": "mlp", "train_with_tiles": true},
   {"name": "V5-vitb", "model_id": "facebook/dinov3-vitb16-pretrain-lvd1689m"}
 ]

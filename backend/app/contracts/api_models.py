@@ -24,7 +24,8 @@ DestArea = Literal["library", "unknown"]
 JobKindName = Literal["train", "classify"]
 JobStateName = Literal["queued", "running", "succeeded", "failed"]
 JobPhaseName = Literal["scan", "extract", "fit", "evaluate", "predict"]
-Stage2Method = Literal["logreg", "knn", "none"]
+Stage2Method = Literal["logreg", "knn", "none", "mlp"]
+HeadName = Literal["mlp", "logreg"]  # 学習方法。mlp：全振り分け先の一括判定（ニューラルネット）、logreg：分類対象→振り分け先の2段階判定（ロジスティック回帰）
 
 
 class ErrorResponse(BaseModel):
@@ -53,6 +54,7 @@ class ClassifierSettings(BaseModel):
     train_with_tiles: bool = False
     global_weight: float = Field(0.5, ge=0, le=1)
     mixed_confidence: float = Field(0.7, ge=0, le=1)
+    head: HeadName = "mlp"  # 学習方法。学習画面の選択欄で変える
 
 
 class ExtractorSettings(BaseModel):
@@ -390,6 +392,7 @@ class CvScores(BaseModel):
 
 
 class TrainMetrics(BaseModel):
+    head: HeadName | None = None  # この版の学習方法。項目のない古い版は None（2段階判定で学習したもの）
     n_samples: int
     n_targets: int
     n_destinations: int
@@ -411,6 +414,7 @@ class ModelSummary(BaseModel):
     n_images: int
     accuracy: float | None = None
     top3_accuracy: float | None = None
+    head: HeadName | None = None  # 学習方法。古い版は None（2段階判定で学習したもの）
     active: bool
     usable: bool
     unusable_reason: str | None = None

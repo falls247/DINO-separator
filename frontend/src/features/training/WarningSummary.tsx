@@ -19,7 +19,8 @@ export function describe(w: Warning): string {
   const also = /^identical image also in (.+); ignored here$/.exec(m);
   if (also) return `「${also[1]}」と重複（こちらは除外）`;
   if (m === 'only 1 image; excluded from training') return '画像が1枚のみ';
-  const few = /^(\d+) images \(< (\d+)\); stage2 uses kNN$/.exec(m);
+  // 後半は学習方法で変わる（2段階判定：stage2 uses kNN、一括判定：accuracy may be low）
+  const few = /^(\d+) images \(< (\d+)\); (?:stage2 uses kNN|accuracy may be low)$/.exec(m);
   if (few) return `${few[1]} 枚（${few[2]} 枚未満）`;
   return m;
 }

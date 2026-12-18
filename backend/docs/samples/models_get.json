@@ -4,11 +4,13 @@
   "n_images": 1500,
   "accuracy": 0.93,
   "top3_accuracy": 0.99,
+  "head": null,
   "active": false,
   "usable": true,
   "unusable_reason": null,
   "model_id": "facebook/dinov3-vitl16-pretrain-lvd1689m",
   "metrics": {
+    "head": null,
     "n_samples": 0,
     "n_targets": 2,
     "n_destinations": 0,

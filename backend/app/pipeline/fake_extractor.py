@@ -62,10 +62,11 @@ class ColorExtractor:
 
 
 class FakeModelIdSettings:
-    """Settings の model_id だけを差し替える薄い委譲。
+    """Settings の model_id と学習方法だけを差し替える薄い委譲。
 
     CachedFeatureStore は特徴キャッシュの鍵と署名の model_id を Settings から取る。
-    軽い抽出器の特徴が実モデルのキャッシュ・分類器と混ざらないよう、FeatureStore にだけ渡す。
+    軽い抽出器の特徴が実モデルのキャッシュ・分類器と混ざらないよう、FeatureStore と Trainer にだけ渡す
+    （Trainer に渡すのは head を logreg（2段階判定）に固定するため）。
     """
 
     def __init__(self, inner: Settings, model_id: str = FAKE_MODEL_ID) -> None:
@@ -79,6 +80,10 @@ class FakeModelIdSettings:
     @property
     def model_path(self) -> Path | None:
         return None  # 軽い抽出器は重みを読まない。実モデルのパス設定と鍵が混ざらないようにする
+
+    @property
+    def head(self) -> str:
+        return "logreg"  # 軽い抽出器の構成は 2段階判定で学習する（torch のない CI と結果を揃える）
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)

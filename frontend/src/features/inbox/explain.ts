@@ -1,6 +1,6 @@
 import type { Candidate, PredictionDetail } from '../../api/types';
 
-const METHOD_LABEL: Record<string, string> = { logreg: 'ロジスティック回帰', knn: 'k 近傍法', none: 'なし', mlp: 'MLP' };
+const METHOD_LABEL: Record<string, string> = { logreg: 'ロジスティック回帰', knn: 'k 近傍法', none: 'なし', mlp: 'ニューラルネット' };
 const pct = (v: number) => `${(v * 100).toFixed(1)}%`;
 
 /** 候補のスコア内訳（第1段 × 第2段）。内訳のない古い結果では null。 */

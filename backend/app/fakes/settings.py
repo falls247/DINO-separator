@@ -43,7 +43,7 @@ class FakeSettings:
         self.train_with_tiles: bool = False
         self.global_weight: float = 0.5
         self.mixed_confidence: float = 0.7
-        self.head: str = "logreg"  # フェイクは従来の方法（torch なしの CI と結果を揃える）
+        self.head: str = "logreg"  # フェイクは 2段階判定（torch なしの CI と結果を揃える）
         self.upload_max_bytes: int = 50 * 1024 * 1024
         self.page_size: int = 200
         self.theme: str = "system"

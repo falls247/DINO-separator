@@ -27,7 +27,7 @@
 
 ## 1. 位置づけ
 
-正解フォルダの画像から DINOv3 特徴量を抽出して分類器（既定は振り分け先を直接分類する MLP、選択で従来の2段階ロジスティック回帰）を学習し、temp フォルダの画像に保存先の候補を出し、ユーザーの選別に従ってファイルを移動するローカル Web アプリ。バックエンド（FastAPI、`backend/`）とフロントエンド（React、`frontend/`）の2層で、`127.0.0.1` だけで動く。
+正解フォルダの画像から DINOv3 特徴量を抽出して分類器（既定は振り分け先を直接分類する MLP、選択で2段階ロジスティック回帰）を学習し、temp フォルダの画像に保存先の候補を出し、ユーザーの選別に従ってファイルを移動するローカル Web アプリ。バックエンド（FastAPI、`backend/`）とフロントエンド（React、`frontend/`）の2層で、`127.0.0.1` だけで動く。
 
 ## 2. 全体像
 
@@ -57,7 +57,7 @@
 | `backend/scripts/eval_configs.py`（例：`eval_configs.example.json`） | 設定の組み合わせを実データで比べる評価（V1〜V5）。交差検証の正解率・unknown_detection・保留率・抽出時間・VRAM と、`--kind` の種類別正解率を表にする。作業 `data_dir` はリポジトリの外。`--fake` で軽い抽出器（CI のテストは `tests/unit/tb/test_eval_configs.py`） | TB |
 | `backend/scripts/e2e_gpu.py` | GPU での手動の通し確認（`model_path` のモデルで抽出 → 学習 → 分類 → 保存）。作業フォルダはリポジトリの外に置く | TB・TE |
 | `backend/scripts/make_tiny_dinov3.py` | 乱数初期化の小さな DINOv3（HF 形式）をフォルダに作る。実重みなしでパス指定と抽出の経路を確かめる | TB |
-| `backend/app/ml/trainer.py` | `SklearnTrainer`（`Settings.head` で `_fit_mlp`／`_fit_logreg` に分かれ、指標と保存は `_finish` で共通）、成果物 `ClassifierArtifact`・`Stage2Model`、候補生成 `rank_flat`（MLP）・`rank_destinations`（従来）・`combine_rows`・`to_targets`（予測と共有） | TC |
+| `backend/app/ml/trainer.py` | `SklearnTrainer`（`Settings.head` で `_fit_mlp`／`_fit_logreg` に分かれ、指標と保存は `_finish` で共通）、成果物 `ClassifierArtifact`・`Stage2Model`、候補生成 `rank_flat`（MLP）・`rank_destinations`（2段階判定）・`combine_rows`・`to_targets`（予測と共有） | TC |
 | `backend/app/ml/mlp_head.py` | MLP ヘッド。`fit_mlp`（torch で学習。CUDA があれば GPU）、`MlpHead`（numpy の重みと `proba`）、`torch_available`、学習の定数 | TC |
 | `backend/app/ml/predictor.py` | `SklearnPredictor`（成果物を版ごとに LRU 3 件でキャッシュ） | TC |
 | `backend/app/ml/trainer.py` の `_write_cv_results` | 交差検証の画像ごとの結果を `cv_results.json`（版のフォルダ。sha256・正解ルートからの相対パス・正解・第1段の予測・上位3候補・最大確率・最大類似度）に書く。`api/models.py` の `GET /api/models/{v}/cv-results` が読む（ファイルなしの古い版は `available=false`）。`api/images.py` の `GET /api/library-images/{sha256}/thumb` は `LibraryStore.locate_training_image`（images テーブルから現在地を引く。ルート外・直下・隠し・除外・該当なし保存先・消えた画像は 404）で解決する | TC・TD |
@@ -82,7 +82,7 @@
 | `frontend/src/hooks/useJob.ts` | ジョブ進捗の購読（SSE、切断時はポーリング） | frontend |
 | `frontend/src/components/jobProgress.ts`、`ProgressFacts.tsx` | 進捗の内訳（件数・バイト数・速度・残り時間）の表示文と表示。学習画面と受信箱の分類で共用 | frontend |
 | `frontend/src/components/FolderPicker.tsx`、`folderTree.ts` | 保存先のフォルダ選択（受信箱の F）。折りたたみのツリーで、最初は最上位と第1候補の祖先だけを開く。検索中は該当するフォルダを平らに出す。表示順の計算は `folderTree.ts` | frontend |
-| `frontend/src/features/training/HeadSelect.tsx` | 学習方法の選択欄（学習画面の「学習を開始」の横。選ぶとその場で `classifier.head` を保存）と、版の学習方法の表示名 `headLabel` | frontend |
+| `frontend/src/features/training/HeadSelect.tsx` | 学習方法の選択欄（学習画面の「学習を開始」の横。選ぶとその場で `classifier.head` を保存）、2つの方法の説明 `HeadDescription`（選択欄の下に両方とも常に出す。選び直すとその場で保存されるので、選ぶ前に読めるようにする）、版の学習方法の表示名 `headLabel`。表示名は `mlp` が「一括判定（ニューラルネット）」、`logreg` が「2段階判定（ロジスティック回帰）」 | frontend |
 | `frontend/src/components/CancelJobButton.tsx` | ジョブの中止ボタン（学習画面・受信箱の分類）と、中止で終わったかの判定 `isCancelled` | frontend |
 | `frontend/src/hooks/useResumeJobs.ts` | 起動時に `GET /api/jobs` で実行中のジョブ ID を取り直し、`GET /api/jobs/latest` の未表示の終了ジョブを完了トーストで1回知らせて `POST /api/jobs/{id}/seen` で表示済みにする（`Shell` で呼ぶ） | frontend |
 | `frontend/src/components/LastJobResult.tsx` | 終わったジョブの結果欄（終了時刻、成功／失敗／中止／再起動で中断、失敗画像の一覧）。学習画面と受信箱が使う | frontend |
@@ -159,7 +159,7 @@
 | `tests/unit/td/test_library.py` | 走査（多階層・壊れた画像・隠しファイル・日本語名）、除外の継承、該当なし保存先の除外、保存した画像が次の学習用サンプルに入る、中断した走査のハッシュが残る、同時の走査で二重に計算しない、ツリー・要約がファイルを開かずロックで待たない、phase=scan の進捗、正解ルートを切り替えて戻してもハッシュを再計算しない、除外フォルダの中身を学習の走査で読まない（ツリーには出る）、走査の進捗（一覧作成 → ハッシュ計算、最後に done == total、計算済み・失敗・バイト数）、正解ルートの外を指すリンクを辿る（同じ先・上位・temp・中を指すリンクは辿らない） |
 | `tests/unit/td/test_inbox_images.py` | アップロード（連番・形式不一致・上限超過）、一覧の絞り込み、サムネイル |
 | `tests/unit/td/test_library_thumb.py` | 正解ルートのサムネイル API：学習対象だけ返す、ルート外・直下・隠し・除外・消えた画像は 404、移動後は新しい場所で返す |
-| `tests/unit/tc/test_mlp_head.py`（torch がなければ飛ばす。CI では走らない） | MLP の学習と予測（内訳 score = score1 × score2、予測時に第2段を切ると分類対象単位）、numpy の `proba` と torch の一致、タイルなしで学習した版は推論でタイルを混ぜない、torch なしでは `JOB_FAILED`、学習方法の項目がない古い成果物を従来の方法として読む |
+| `tests/unit/tc/test_mlp_head.py`（torch がなければ飛ばす。CI では走らない） | MLP の学習と予測（内訳 score = score1 × score2、予測時に第2段を切ると分類対象単位）、numpy の `proba` と torch の一致、タイルなしで学習した版は推論でタイルを混ぜない、torch なしでは `JOB_FAILED`、学習方法の項目がない古い成果物を2段階判定（`logreg`）として読む |
 | `tests/unit/tc/test_tc.py` | 合成データでの正解率、cv_results.json の保存と `cv-results` API（絞り込み・並び順・ページング・古い版）、サブフォルダが独立した候補になる、少数クラスの k 近傍法、unknown・mixed、再現性、版管理 |
 | `tests/integration/test_pipeline_e2e.py` | 除外 → 学習 → アップロード → 分類 → 保存 → 再学習、キャッシュの再利用、stale と再分類、版の切り替え、取り消し後の再分類、設定変更で使用不可、MODEL_NOT_READY、応答の型、学習ジョブの進捗が scan → extract の順で内訳が合う、実行中のジョブの一覧 API、ハッシュ計算中の中止で計算済みのハッシュが残り版を作らず、モデルを外す |
 | `frontend/src/**/*.test.ts(x)` | 学習方法の選択欄（選ぶと `classifier.head` を保存、学習中は無効、古い版の表示名）、混同行列のセル選択（画像一覧・古い版の案内・見つからない・0 件のセル）、設定画面の対象外フォルダ欄の追加・削除、進捗の内訳の表示文、ツリーのチェック連動、ライブラリ読込み中の不定進捗と経過秒、選択状態、キー割り当て、グリッド移動、保留率の目安、設定エラーの分解、画像の URL が中身のハッシュで変わる、保存先選択のツリーの開閉（▶ で保存しない、→ ← の開閉と親への移動、第1候補の祖先を開く、検索で閉じたフォルダも出る）、学習警告の集約 |
@@ -185,7 +185,8 @@
 - config.toml のパスは Windows 形式（`D:\x`、`D:/x`）でも書ける。Windows 以外では `config.translate_windows_path` が `/mnt/<ドライブ>/x` に読み替える（基点は `DINO_SEPARATOR_WSL_MOUNT_ROOT`、既定 `/mnt`）。`D:`・`D:x`・UNC は不正として warnings／INVALID_SETTINGS。API の応答と config.toml には入力した文字列が残る
 - PUT で存在しないフォルダを拒否するのは、値が変わった項目だけ（`_path_warnings(body, only=changed)`）。変わっていない項目の不在は warnings で返す（初回起動で既定の正解ルート・temp がなくても、他の項目を保存できるように）
 - INVALID_SETTINGS の message と warnings は、要素ごとに `[section.key]` を先頭に付け、`; ` で区切る。フロントの `features/settings/issues.ts` の `parseIssues` がこれを分解し、該当する欄の下に出す。形式を変えると欄の下に出なくなる
-- 学習の警告（`TrainWarning`）は画面で種類・フォルダごとに集約する（`features/training/WarningSummary.tsx`）。学習器（`ml/trainer.py` の `_prepare`）の英語メッセージは `describe` の正規表現で日本語に置き換えるため、文言を変えたら両方を直す（合わないと英語のまま出る）。`FEW_IMAGES` の後半は学習方法で変わる（従来：`stage2 uses kNN`、MLP：`accuracy may be low`）
+- 学習の警告（`TrainWarning`）は画面で種類・フォルダごとに集約する（`features/training/WarningSummary.tsx`）。学習器（`ml/trainer.py` の `_prepare`）の英語メッセージは `describe` の正規表現で日本語に置き換えるため、文言を変えたら両方を直す（合わないと英語のまま出る）。`FEW_IMAGES` の後半は学習方法で変わる（2段階判定：`stage2 uses kNN`、MLP：`accuracy may be low`）
+- 画面の文言は、開発の経緯を知らない人が読んで分かる名前にする。「従来の方法」「新方式」のように以前との比較でしか意味が取れない呼び方と、説明のない略称（「MLP」など）を選択肢・ラベルに使わない。選択肢は中身を表す名前にし、違いと選ぶ目安を画面に常に出す（例：`HeadSelect.tsx` の `HEAD_LABEL`・`HEAD_DESCRIPTION`）
 - 評価結果の分類対象表は `features/training/TargetTable.tsx`。`targetRows.ts` が `stage1.per_target` に `stage2`・`class_counts` を結合する。古い版の `meta.json` には両方無いことがあるので null 前提で扱う。少数印の `min_class_size` は現在の設定値で、学習時の値ではない
 - しきい値カード（`TrainingPage.tsx` の `Thresholds`）は `metrics.cv_scores` を `training/histogram.ts`（純粋関数）で集計し `ThresholdChart.tsx`（SVG）に描く。保留判定は `holdRate` と同じ「値 < しきい値」で揃える。`unknown_detection` の検出率は学習時のしきい値で計算済みの値で、スライダーには追従しない（画面に注記）
 - テストで `ConfigSettings` を使うときは `check_interval=0` にする（既定は stat を 1 秒間隔に間引くため、直後の手編集が見えない）
@@ -228,15 +229,15 @@
 - 軽い走査では、壊れた画像も拡張子で数え（`unreadable` に出るのはフォルダの読み込み失敗だけ）、重複の警告はハッシュ計算済みの画像だけで判定する。壊れた画像は学習時に外れる
 - 重い走査は、計算したハッシュを `FLUSH_EVERY` 件か `FLUSH_SECONDS` 秒ごとに images へ書く。中断しても次は続きから計算する。消えた画像の行を消すのは最後まで終えたときだけで、消すのは今の正解ルートの配下の行だけ（`_stale_rows`。配下の判定は `Path.is_relative_to`）。正解ルートの外の行と、入らなかったフォルダ（除外・該当なし保存先）の行は残すので、正解ルートを戻したり除外を外したりしても再計算しない。代わりに images には古い正解ルートの行が溜まり、`_walk` が毎回全行を読む。重い走査だけをモジュールの `_SCAN_LOCK` で直列化する（`LibraryStore` は要求ごとに作られるため）。軽い走査はロックを取らないので、学習中もツリーが開ける
 
-- 学習方法（`Settings.head`、ADR-012）：`"mlp"` は振り分け先を1つの MLP で直接分類し、分類対象の確率は振り分け先の確率の和（`to_targets`）。`"logreg"` は従来の2段階。成果物が自分の `head` を持つので、予測は設定値ではなく版の `head` で分かれる（MLP の版と従来の版を「使用する」で行き来できる）
+- 学習方法（`Settings.head`、ADR-012）：`"mlp"` は振り分け先を1つの MLP で直接分類し、分類対象の確率は振り分け先の確率の和（`to_targets`）。`"logreg"` は分類対象 → 振り分け先の2段階判定（ADR-004）。成果物が自分の `head` を持つので、予測は設定値ではなく版の `head` で分かれる（MLP の版と2段階判定の版を「使用する」で行き来できる）
 - `ClassifierArtifact` の項目は追加だけにし、既定値を持たせる（`head`・`mlp`・`classes`・`class_target`。項目のない古い `model.joblib` は既定値で `"logreg"` として読める）。`mlp_head.MlpHead` も pickle されるので、改名・移動・項目の変更をしない
-- MLP の推論は numpy だけ（`MlpHead.proba`）。torch は `fit_mlp` の中だけで import する。`head = "mlp"` で torch がなければ `JOB_FAILED` で止める（黙って従来の方法に切り替えない）。フェイクの構成（`FakeSettings`、`DINO_SEPARATOR_FAKE_FEATURES=1` のときの `FakeModelIdSettings`）は常に `"logreg"`。CI は torch を入れないので、MLP のテストは手元でしか走らない
-- MLP の版は、タイルも学習に入れた版（`artifact.train_with_tiles`）だけ、推論でタイルを混ぜる（`mix_rows`。入れていない版で混ぜると正解率が下がる）。従来の版は学習に関係なく `global_weight` で混ぜる。学習時の評価（`image_proba`）と予測（`ClassifierArtifact.mlp_image`）で同じ規則を使う
-- MLP の分類対象抜き検証（`unknown_detection`）は、分類対象を `LOTO_GROUPS` 組に分け、1組ずつ丸ごと外して残りの全画像で学習する。従来の方法（分類対象ごと最大 25 枚で学習）とは手順が違うので、学習方法をまたいで値を比べない
-- MLP の学習は GPU の計算順で結果がわずかに変わる（シードは固定）。ラベル平滑化（0.1）で確率の最大値は 0.9 前後までしか上がらない。`tau1` を手で固定している場合と `mixed_confidence` は、学習方法を変えたら見直す。既定の `mixed_confidence = 0.7` では、MLP の版で「混在の疑い」がほぼ出ない（タイルの確率が届かない。従来の版は実データの 67% に付く。`measurements.md` 3.3 節）
+- MLP の推論は numpy だけ（`MlpHead.proba`）。torch は `fit_mlp` の中だけで import する。`head = "mlp"` で torch がなければ `JOB_FAILED` で止める（黙って2段階判定に切り替えない）。フェイクの構成（`FakeSettings`、`DINO_SEPARATOR_FAKE_FEATURES=1` のときの `FakeModelIdSettings`）は常に `"logreg"`。CI は torch を入れないので、MLP のテストは手元でしか走らない
+- MLP の版は、タイルも学習に入れた版（`artifact.train_with_tiles`）だけ、推論でタイルを混ぜる（`mix_rows`。入れていない版で混ぜると正解率が下がる）。2段階判定の版は学習に関係なく `global_weight` で混ぜる。学習時の評価（`image_proba`）と予測（`ClassifierArtifact.mlp_image`）で同じ規則を使う
+- MLP の分類対象抜き検証（`unknown_detection`）は、分類対象を `LOTO_GROUPS` 組に分け、1組ずつ丸ごと外して残りの全画像で学習する。2段階判定（分類対象ごと最大 25 枚で学習）とは手順が違うので、学習方法をまたいで値を比べない
+- MLP の学習は GPU の計算順で結果がわずかに変わる（シードは固定）。ラベル平滑化（0.1）で確率の最大値は 0.9 前後までしか上がらない。`tau1` を手で固定している場合と `mixed_confidence` は、学習方法を変えたら見直す。既定の `mixed_confidence = 0.7` では、MLP の版で「混在の疑い」がほぼ出ない（タイルの確率が届かない。2段階判定の版は実データの 67% に付く。`measurements.md` 3.3 節）
 - `fit_mlp` は、学習データにないクラスのクラス重みを 0 にする。重みはラベル平滑化の項にも掛かるので、枚数 1 として重みを付けると、存在しないクラスへ確率が流れる（分類対象抜き検証の検出率が実際より高く出た）
 - Trainer と Predictor は `ClassifierArtifact`・`rank_destinations`・`rank_flat` を共有する。交差検証の評価と本番の予測を同じ関数で計算するため、片方だけ変えない。joblib は `app.ml.trainer.ClassifierArtifact` を pickle しているので、クラスを改名・移動すると既存の版が読めなくなる
-- 学習の `fit` 内で BLAS スレッドを 4 に制限している（多すぎると lbfgs が数倍遅くなる）。従来の方法では、L2 正規化特徴では C が小さいと過小適合するため、C の候補は 10 以上
+- 学習の `fit` 内で BLAS スレッドを 4 に制限している（多すぎると lbfgs が数倍遅くなる）。2段階判定では、L2 正規化特徴では C が小さいと過小適合するため、C の候補は 10 以上
 - 第1段・第2段の「クラス」は振り分け先（`dest_path`）。画像1枚だけの振り分け先は学習から外す。同じ sha256 は最初の1件だけ使う
 - `Settings.second_stage` は学習時にも効く。無効で学習した版は、あとで有効にしても第2段を使えない（再学習が必要）
 - τ1・τ2 の自動値は交差検証の下位 5% 点なので、学習済みの分類対象の画像も数 % は unknown になる（仕様どおり）

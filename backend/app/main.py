@@ -83,7 +83,7 @@ def build_container(config_path: Path | None = None) -> Container:
     if os.environ.get(ENV_FAKE_FEATURES) == "1":
         fake_cfg = FakeModelIdSettings(cfg)
         features = CachedFeatureStore(fake_cfg, db, extractor=ColorExtractor())
-        trainer = SklearnTrainer(fake_cfg)  # 学習方法を従来の方法に固定する
+        trainer = SklearnTrainer(fake_cfg)  # 学習方法を logreg（2段階判定）に固定する
         logger.warning("%s=1: using the light color extractor instead of DINOv3", ENV_FAKE_FEATURES)
     else:
         features = CachedFeatureStore(cfg, db)

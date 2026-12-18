@@ -75,7 +75,7 @@ class Settings(Protocol):
 
     @property
     def head(self) -> str:
-        """学習方法。"mlp"（振り分け先を直接分類する MLP）または "logreg"（従来の2段階）。"""
+        """学習方法。"mlp"（全振り分け先の一括判定。ニューラルネット）または "logreg"（分類対象→振り分け先の2段階判定。ロジスティック回帰）。"""
         ...
     @property
     def upload_max_bytes(self) -> int: ...

@@ -398,8 +398,8 @@ class SklearnTrainer:
             # 黙ってロジスティック回帰に切り替えない（同じ設定で結果が変わるのを避ける）
             raise AppError(
                 "JOB_FAILED",
-                "学習方法 MLP には torch が必要（`uv sync` で依存グループ ml を入れるか、"
-                "学習方法を「従来の方法」に変える）",
+                "学習方法「一括判定（ニューラルネット）」には torch が必要（`uv sync` で依存グループ ml を入れるか、"
+                "学習画面で学習方法を「2段階判定（ロジスティック回帰）」に変える）",
             )
         with threadpool_limits(limits=BLAS_THREADS):
             if head == "mlp":
@@ -775,7 +775,7 @@ class SklearnTrainer:
         signature: FeatureSignature,
         on_progress: ProgressFn | None,
     ) -> ModelBundle:
-        """振り分け先（second_stage が偽なら分類対象）を MLP で直接分類する。評価の定義は従来と同じ。"""
+        """振り分け先（second_stage が偽なら分類対象）を MLP で直接分類する。評価の定義は2段階判定と同じ。"""
         t0 = time.monotonic()
         s = self._s
         images, warns = self._prepare(samples, features, int(s.min_class_size), head="mlp")
@@ -903,7 +903,7 @@ class SklearnTrainer:
 
         # ---- 分類対象抜き検証
         # 外した組の分類対象は、振り分け先がすべて学習から消える。残りは全画像で学習する
-        # （従来の「分類対象ごと 25 枚」の小さな学習では、MLP の確率が τ1 を決めたモデルと合わない。実測）
+        # （2段階判定の「分類対象ごと 25 枚」の小さな学習では、MLP の確率が τ1 を決めたモデルと合わない。実測）
         rate_of: dict[int, float] = {}
         for g, tr, ok in zip(groups, loto_train, loto_fit, strict=True):
             head = fit_head(tr, True) if ok else None

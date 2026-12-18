@@ -73,7 +73,7 @@ class SklearnPredictor:
         gw = float(s.global_weight)
 
         by_dest = art.second_stage and bool(s.second_stage)
-        # 項目のない古い版は従来の方法（ClassifierArtifact の既定値）
+        # 項目のない古い版は logreg（2段階判定。ClassifierArtifact の既定値）
         if art.head == "mlp":
             if art.classes is None or art.class_target is None:
                 raise AppError("MODEL_NOT_READY", "model artifact is incomplete")

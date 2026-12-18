@@ -66,7 +66,7 @@ class FakeModelIdSettings:
 
     CachedFeatureStore は特徴キャッシュの鍵と署名の model_id を Settings から取る。
     軽い抽出器の特徴が実モデルのキャッシュ・分類器と混ざらないよう、FeatureStore と Trainer にだけ渡す
-    （Trainer に渡すのは head を従来の方法に固定するため）。
+    （Trainer に渡すのは head を logreg（2段階判定）に固定するため）。
     """
 
     def __init__(self, inner: Settings, model_id: str = FAKE_MODEL_ID) -> None:
@@ -83,7 +83,7 @@ class FakeModelIdSettings:
 
     @property
     def head(self) -> str:
-        return "logreg"  # 軽い抽出器の構成は従来の方法で学習する（torch のない CI と結果を揃える）
+        return "logreg"  # 軽い抽出器の構成は 2段階判定で学習する（torch のない CI と結果を揃える）
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)

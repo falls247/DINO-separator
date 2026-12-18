@@ -122,7 +122,7 @@ def test_mlp_requires_torch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
 
 
 def test_old_artifact_without_head_fields(tmp_path: Path) -> None:
-    """学習方法の項目がない古い model.joblib は、従来の方法として読める。"""
+    """学習方法の項目がない古い model.joblib は、2段階判定（logreg）として読める。"""
     settings = FakeSettings(tmp_path)
     samples, feats, fs = make_data(LAYOUT)
     bundle = SklearnTrainer(settings).fit(samples, feats, SIG)

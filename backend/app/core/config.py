@@ -57,6 +57,7 @@ second_stage = true          # 第2段（サブフォルダ）分類
 train_with_tiles = false
 global_weight = 0.5          # 全体ビューの重み（残りがタイル最大値）
 mixed_confidence = 0.7
+head = "mlp"                 # 学習方法。mlp：振り分け先を直接分類 / logreg：従来の2段階
 
 [extractor]
 model_id = "{DEFAULT_MODEL_ID}"
@@ -330,6 +331,10 @@ class ConfigSettings:
     @property
     def mixed_confidence(self) -> float:
         return self._cur().classifier.mixed_confidence
+
+    @property
+    def head(self) -> str:
+        return self._cur().classifier.head
 
     @property
     def upload_max_bytes(self) -> int:

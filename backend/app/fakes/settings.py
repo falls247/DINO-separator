@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import tempfile
 from pathlib import Path
+from typing import cast
 
 from app.contracts.api_models import (
     ClassifierSettings,
     ExtractorSettings,
+    HeadName,
     PathsSettings,
     SettingsBody,
     SettingsResponse,
@@ -41,6 +43,7 @@ class FakeSettings:
         self.train_with_tiles: bool = False
         self.global_weight: float = 0.5
         self.mixed_confidence: float = 0.7
+        self.head: str = "logreg"  # フェイクは従来の方法（torch なしの CI と結果を揃える）
         self.upload_max_bytes: int = 50 * 1024 * 1024
         self.page_size: int = 200
         self.theme: str = "system"
@@ -71,6 +74,7 @@ def settings_to_body(s: FakeSettings) -> SettingsBody:
             train_with_tiles=s.train_with_tiles,
             global_weight=s.global_weight,
             mixed_confidence=s.mixed_confidence,
+            head=cast(HeadName, s.head),
         ),
         extractor=ExtractorSettings(
             model_id=s.model_id,
@@ -113,6 +117,7 @@ class FakeSettingsAdmin:
         s.top_k, s.min_class_size, s.second_stage = c.top_k, c.min_class_size, c.second_stage
         s.tau1, s.tau2, s.train_with_tiles = c.tau1, c.tau2, c.train_with_tiles
         s.global_weight, s.mixed_confidence = c.global_weight, c.mixed_confidence
+        s.head = c.head
         e = body.extractor
         s.model_id, s.long_side, s.tile_overlap = e.model_id, e.long_side, e.tile_overlap
         s.model_path = Path(e.model_path) if e.model_path else None

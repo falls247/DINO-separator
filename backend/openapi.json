@@ -2693,7 +2693,8 @@
                 "enum": [
                   "logreg",
                   "knn",
-                  "none"
+                  "none",
+                  "mlp"
                 ]
               },
               {
@@ -2793,6 +2794,15 @@
             "minimum": 0.0,
             "title": "Mixed Confidence",
             "default": 0.7
+          },
+          "head": {
+            "type": "string",
+            "enum": [
+              "mlp",
+              "logreg"
+            ],
+            "title": "Head",
+            "default": "mlp"
           }
         },
         "type": "object",
@@ -3833,6 +3843,21 @@
             ],
             "title": "Top3 Accuracy"
           },
+          "head": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "mlp",
+                  "logreg"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Head"
+          },
           "active": {
             "type": "boolean",
             "title": "Active"
@@ -3912,6 +3937,21 @@
               }
             ],
             "title": "Top3 Accuracy"
+          },
+          "head": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "mlp",
+                  "logreg"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Head"
           },
           "active": {
             "type": "boolean",
@@ -4287,7 +4327,8 @@
             "enum": [
               "logreg",
               "knn",
-              "none"
+              "none",
+              "mlp"
             ],
             "title": "Method"
           },
@@ -4353,6 +4394,21 @@
       },
       "TrainMetrics": {
         "properties": {
+          "head": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "mlp",
+                  "logreg"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Head"
+          },
           "n_samples": {
             "type": "integer",
             "title": "N Samples"

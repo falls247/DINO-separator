@@ -10,6 +10,7 @@ import { ProgressFacts } from '../../components/ProgressFacts';
 import { useJob } from '../../hooks/useJob';
 import { toast, useUi } from '../../stores';
 import { ConfusionMatrix } from './Confusion';
+import { headLabel, HeadSelect } from './HeadSelect';
 import { holdRate } from './holdRate';
 import { TargetTable } from './TargetTable';
 import { ThresholdChart } from './ThresholdChart';
@@ -79,6 +80,7 @@ export function TrainingPage() {
               <Button variant="primary" disabled={running || start.isPending || !s} onClick={() => start.mutate()}>
                 {running ? '学習中…' : '学習を開始'}
               </Button>
+              <HeadSelect disabled={running || start.isPending} />
               {job && !finished && !isTerminal(job) && <CancelJobButton job={job} />}
               <span className="text-xs text-muted">
                 {s?.last_model_version != null ? `前回の版：${s.last_model_version}` : '未学習'}
@@ -165,7 +167,7 @@ function History({ selected, onSelect }: { selected: number | null; onSelect: (v
                 {!m.usable && <Badge tone="danger" title={m.unusable_reason ?? ''}>使用不可</Badge>}
               </div>
               <div className="text-[11px] text-muted tnum">
-                {new Date(m.created_at).toLocaleString('ja-JP', { dateStyle: 'short', timeStyle: 'short' })}・{m.n_images.toLocaleString()} 枚・正解率 {pct(m.accuracy, 1)}
+                {new Date(m.created_at).toLocaleString('ja-JP', { dateStyle: 'short', timeStyle: 'short' })}・{m.n_images.toLocaleString()} 枚・正解率 {pct(m.accuracy, 1)}・{headLabel(m.head)}
               </div>
               {!m.usable && <div className="text-[11px] text-danger">{m.unusable_reason}</div>}
             </button>
@@ -186,7 +188,7 @@ function Evaluation({ version }: { version: number }) {
   if (isPending || !data) return <Card title="評価結果"><p className="text-muted">読み込み中…</p></Card>;
   const m = data.metrics;
   return (
-    <Card title={`評価結果（版 ${data.version}）`} actions={<span className="text-xs text-muted tnum">{m.cv_folds} 分割交差検証・{m.n_samples.toLocaleString()} 枚・{m.duration_sec.toFixed(1)} 秒</span>}>
+    <Card title={`評価結果（版 ${data.version}）`} actions={<span className="text-xs text-muted tnum">{headLabel(m.head)}・{m.cv_folds} 分割交差検証・{m.n_samples.toLocaleString()} 枚・{m.duration_sec.toFixed(1)} 秒</span>}>
       <p className="mb-3 rounded-md bg-warn-soft px-3 py-2 text-xs text-warn">
         似通った画像（出どころが同じものなど）が学習と検証に分かれるため、これらの数値は実際の分類の実力より高く出ることがある。
       </p>

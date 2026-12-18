@@ -18,7 +18,14 @@ from app.contracts.types import (
     Prediction,
     PredictionDetail,
 )
-from app.ml.trainer import ARTIFACT_FILE, ClassifierArtifact, combine_rows, rank_destinations
+from app.ml.trainer import (
+    ARTIFACT_FILE,
+    ClassifierArtifact,
+    combine_rows,
+    rank_destinations,
+    rank_flat,
+    to_targets,
+)
 
 CACHE_SIZE = 3
 N_NEIGHBORS = 5  # 「似ている学習画像」の最大枚数
@@ -65,18 +72,19 @@ class SklearnPredictor:
         rows = np.vstack([g, tiles])
         gw = float(s.global_weight)
 
-        p_rows = art.stage1_proba(rows)
-        p1 = combine_rows(p_rows, gw)
-        cands = rank_destinations(
-            p1,
-            rows,
-            art.targets,
-            art.stage2,
-            ref,
-            art.second_stage and bool(s.second_stage),
-            gw,
-            top_k,
-        )
+        by_dest = art.second_stage and bool(s.second_stage)
+        # 項目のない古い版は従来の方法（ClassifierArtifact の既定値）
+        if art.head == "mlp":
+            if art.classes is None or art.class_target is None:
+                raise AppError("MODEL_NOT_READY", "model artifact is incomplete")
+            pc_rows, p_rows = art.mlp_rows(rows)  # p_rows は分類対象の確率（振り分け先の和）
+            pc = art.mlp_image(pc_rows, gw)
+            p1 = to_targets(pc, art.class_target, len(art.targets))
+            cands = rank_flat(pc, art.classes, art.class_target, art.targets, by_dest, top_k)
+        else:
+            p_rows = art.stage1_proba(rows)
+            p1 = combine_rows(p_rows, gw)
+            cands = rank_destinations(p1, rows, art.targets, art.stage2, ref, by_dest, gw, top_k)
 
         tau1 = s.tau1 if s.tau1 is not None else bundle.thresholds.get("tau1", 0.0)
         tau2 = s.tau2 if s.tau2 is not None else bundle.thresholds.get("tau2", 0.0)

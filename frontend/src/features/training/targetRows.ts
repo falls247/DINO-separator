@@ -1,7 +1,7 @@
 import type { ModelDetail } from '../../api/types';
 
 type Metrics = ModelDetail['metrics'];
-export type Method = 'logreg' | 'knn' | 'none';
+export type Method = 'logreg' | 'knn' | 'none' | 'mlp';
 
 export interface TargetRow {
   target: string;
@@ -18,11 +18,12 @@ export interface TargetRow {
 
 export type SortKey = 'recall' | 'accuracy' | 'support';
 
-export const METHOD_LABEL: Record<Method, string> = { logreg: 'ロジスティック回帰', knn: 'k 近傍法', none: 'なし' };
+export const METHOD_LABEL: Record<Method, string> = { logreg: 'ロジスティック回帰', knn: 'k 近傍法', none: 'なし', mlp: 'MLP' };
 export const METHOD_HINT: Record<Method, string> = {
   logreg: '振り分け先ごとの学習枚数が十分あるため、ロジスティック回帰で決める。',
   knn: '枚数の少ない振り分け先があるため、似ている学習画像5枚で決める。',
   none: '振り分け先が1つしかないため、第2段は使わない。',
+  mlp: 'MLP が振り分け先を直接分類する。正解率は、この分類対象の振り分け先だけで比べた値。',
 };
 
 /** 第1段の表に第2段の方式・正解率・振り分け先ごとの枚数を結合する。minSize 未満の振り分け先に few を立てる。 */

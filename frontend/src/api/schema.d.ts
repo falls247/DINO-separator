@@ -490,7 +490,7 @@ export interface components {
             /** Score2 */
             score2?: number | null;
             /** Stage2 Method */
-            stage2_method?: ("logreg" | "knn" | "none") | null;
+            stage2_method?: ("logreg" | "knn" | "none" | "mlp") | null;
         };
         /** ClassCount */
         ClassCount: {
@@ -537,6 +537,12 @@ export interface components {
              * @default 0.7
              */
             mixed_confidence: number;
+            /**
+             * Head
+             * @default mlp
+             * @enum {string}
+             */
+            head: "mlp" | "logreg";
         };
         /** ClassifyRequest */
         ClassifyRequest: {
@@ -900,6 +906,8 @@ export interface components {
             accuracy?: number | null;
             /** Top3 Accuracy */
             top3_accuracy?: number | null;
+            /** Head */
+            head?: ("mlp" | "logreg") | null;
             /** Active */
             active: boolean;
             /** Usable */
@@ -926,6 +934,8 @@ export interface components {
             accuracy?: number | null;
             /** Top3 Accuracy */
             top3_accuracy?: number | null;
+            /** Head */
+            head?: ("mlp" | "logreg") | null;
             /** Active */
             active: boolean;
             /** Usable */
@@ -1075,7 +1085,7 @@ export interface components {
              * Method
              * @enum {string}
              */
-            method: "logreg" | "knn" | "none";
+            method: "logreg" | "knn" | "none" | "mlp";
             /** N Classes */
             n_classes: number;
             /** Accuracy */
@@ -1097,6 +1107,8 @@ export interface components {
         };
         /** TrainMetrics */
         TrainMetrics: {
+            /** Head */
+            head?: ("mlp" | "logreg") | null;
             /** N Samples */
             n_samples: number;
             /** N Targets */

@@ -7,7 +7,8 @@
 - LIBRARY_ROOT：正解フォルダ（直下のフォルダ名が分類対象、その下は振り分け先）。読むだけで書かない。
 - --configs：設定の一覧（JSON の配列）。例は scripts/eval_configs.example.json。
   各要素のキー：name（必須）、long_side、tile_overlap、min_short_side、batch_size、model_id、model_path、
-  output（cls / patch_mean / concat）、train_with_tiles、global_weight、second_stage、min_class_size、tau1、tau2。
+  output（cls / patch_mean / concat）、head（mlp / logreg。省略時は logreg）、train_with_tiles、global_weight、
+  second_stage、min_class_size、tau1、tau2。
 - --work-dir：作業用の data_dir（特徴キャッシュ・DB）。リポジトリと LIBRARY_ROOT の外に置く（本番の data_dir は使わない）。
   特徴キャッシュは設定間・実行間で再利用する。同じ設定の再実行では抽出しない（抽出枚数が 0 になる）。
 - --kind：種類別の評価用フォルダ（名前=パス、複数可。LIBRARY_ROOT と同じ構成）。正解フォルダで学習した分類器で
@@ -62,6 +63,7 @@ SETTING_KEYS = {
     "min_class_size",
     "tau1",
     "tau2",
+    "head",
 }
 TIMINGS_FILE = "eval_timings.json"
 HASHES_FILE = "eval_hashes.json"

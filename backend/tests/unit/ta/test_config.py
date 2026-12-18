@@ -249,3 +249,19 @@ def test_excluded_from_settings_api(env: Path, cfg: ConfigSettings) -> None:
         with pytest.raises(AppError):
             cfg.set_excluded_paths(bad)
     assert ConfigSettings(env / "config.toml").excluded_paths() == []
+
+
+def test_head_saved_to_config_without_the_key(env: Path, cfg: ConfigSettings) -> None:
+    """学習方法（classifier.head）。キーのない古い config.toml では既定の mlp、保存するとキーが足される。"""
+    path = env / "config.toml"
+    lines = [ln for ln in path.read_text(encoding="utf-8").splitlines() if not ln.startswith("head =")]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    assert "head" not in path.read_text(encoding="utf-8") and cfg.head == "mlp"
+    body = cfg.snapshot().settings.model_copy(deep=True)
+    body.classifier.head = "logreg"
+    assert cfg.update(body).settings.classifier.head == "logreg"
+    assert 'head = "logreg"' in path.read_text(encoding="utf-8") and "# 候補数" in path.read_text(encoding="utf-8")
+    assert cfg.head == "logreg" and ConfigSettings(path).head == "logreg"
+    # 手で不正な値に書き換えたら、直前の有効値を使い続ける
+    path.write_text(path.read_text(encoding="utf-8").replace('head = "logreg"', 'head = "svm"'), encoding="utf-8")
+    assert cfg.head == "logreg" and cfg.snapshot().warnings

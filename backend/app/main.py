@@ -81,10 +81,13 @@ def build_container(config_path: Path | None = None) -> Container:
     db.migrate()
     path_guard = LocalPathGuard(cfg)
     if os.environ.get(ENV_FAKE_FEATURES) == "1":
-        features = CachedFeatureStore(FakeModelIdSettings(cfg), db, extractor=ColorExtractor())
+        fake_cfg = FakeModelIdSettings(cfg)
+        features = CachedFeatureStore(fake_cfg, db, extractor=ColorExtractor())
+        trainer = SklearnTrainer(fake_cfg)  # 学習方法を従来の方法に固定する
         logger.warning("%s=1: using the light color extractor instead of DINOv3", ENV_FAKE_FEATURES)
     else:
         features = CachedFeatureStore(cfg, db)
+        trainer = SklearnTrainer(cfg)
     inbox_index = InboxStore(db, cfg, path_guard)  # TD のルーターは要求ごとに作る。同じ DB を共有する
     predictions = SqlitePredictionStore(db, inbox_index)
     return Container(
@@ -93,7 +96,7 @@ def build_container(config_path: Path | None = None) -> Container:
         path_guard=path_guard,
         job_runner=SqliteJobRunner(db),
         feature_store=features,
-        trainer=SklearnTrainer(cfg),
+        trainer=trainer,
         model_store=SqliteModelStore(cfg, db, features.signature),
         predictor=SklearnPredictor(cfg),
         library_index=LibraryStore(db, cfg, path_guard),

@@ -1,6 +1,8 @@
 """2段階分類器の学習・評価（TC）。入力は特徴ベクトルだけで、画像にも DINOv3 にも触れない。
 
-- 第1段：分類対象のロジスティック回帰。第2段：分類対象ごとの振り分け先（logreg / knn / none）
+- 学習方法は Settings.head で選ぶ（ADR-012）
+  - "mlp"：振り分け先を直接分類する MLP（`mlp_head.py`）。分類対象の確率は振り分け先の確率の和
+  - "logreg"：第1段は分類対象のロジスティック回帰、第2段は分類対象ごとの振り分け先（logreg / knn / none）
 - 成果物は `ClassifierArtifact` を joblib で `model.joblib` に保存する。Predictor も同じクラスを使う
 - 評価は層化 K 分割 CV（画像単位。タイルは親画像と同じ分割に入れ、漏れを防ぐ）
 """
@@ -37,6 +39,14 @@ from app.contracts.types import (
     ProgressFn,
     TrainingSample,
 )
+from app.ml.mlp_head import (
+    EPOCHS_GLOBAL,
+    EPOCHS_TILES,
+    MlpHead,
+    effective_epochs,
+    fit_mlp,
+    torch_available,
+)
 
 ARTIFACT_FILE = "model.joblib"
 CV_RESULTS_FILE = "cv_results.json"
@@ -50,8 +60,10 @@ KNN_K = 5
 KNN_TEMPERATURE = 0.05
 LOTO_TRAIN_PER_TARGET = 25  # 分類対象抜き検証で、学習側に使う1分類対象あたりの上限枚数
 LOTO_TEST_PER_TARGET = 100
+LOTO_GROUPS = 5  # MLP の分類対象抜き検証で、分類対象を分ける組の数（組ごとに1回学習する）
 BLAS_THREADS = max(1, min(4, os.cpu_count() or 1))  # 多すぎると lbfgs が遅くなる（実測）
 RANK_TARGETS = 3  # 振り分け先の候補を作るとき、第2段を適用する分類対象の数の下限
+HEADS = ("mlp", "logreg")
 
 
 # --------------------------------------------------------------------------- model
@@ -99,9 +111,29 @@ class ClassifierArtifact:
     # ref の各行の画像（sha256）。古い版にはなく、None なら「似ている学習画像」を出さない
     ref_sha: list[str] | None = None
     ref_dest: list[str] | None = None  # ref の各行の振り分け先（相対パス）
+    # 学習方法。以下の項目は追加のみで、既定値を持つ（項目のない古い model.joblib は "logreg" として読める）
+    head: str = "logreg"
+    mlp: MlpHead | None = None  # head == "mlp" のときの重み
+    # MLP の出力の列。second_stage で学習した版は振り分け先、そうでなければ分類対象
+    classes: list[str] | None = None
+    class_target: list[int] | None = None  # 各列の分類対象（targets の添字）
 
     def ref32(self) -> np.ndarray:
         return self.ref.astype(np.float32)
+
+    def mlp_rows(self, rows: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """MLP の行ごとの確率。(クラスの確率 (n, K), 分類対象の確率 (n, T)) を返す。"""
+        if self.mlp is None or self.class_target is None:  # pragma: no cover - 壊れた成果物
+            raise AppError("INTERNAL", "invalid mlp artifact")
+        pc = self.mlp.proba(rows)
+        return pc, to_targets(pc, self.class_target, len(self.targets))
+
+    def mlp_image(self, pc_rows: np.ndarray, global_weight: float) -> np.ndarray:
+        """行（全体ビュー、タイル…）の確率を画像1枚の確率にする。
+
+        タイルを混ぜるのは、タイルも学習に入れた版だけ（入れていない版で混ぜると正解率が下がる。実測）。
+        """
+        return mix_rows(pc_rows, global_weight, self.train_with_tiles)
 
     def stage1_proba(self, rows: np.ndarray) -> np.ndarray:
         assert self.stage1 is not None
@@ -149,6 +181,54 @@ def rank_destinations(
     return [
         Candidate(c.path, c.target, _clip01(c.score), c.score1, c.score2, c.stage2_method)
         for c in cands[:top_k]
+    ]
+
+
+def mix_rows(p: np.ndarray, global_weight: float, with_tiles: bool) -> np.ndarray:
+    """MLP の行ごとの確率を画像1枚にまとめる。with_tiles が偽なら全体ビュー（p[0]）だけを使う。"""
+    return combine_rows(p, global_weight) if with_tiles else np.asarray(p[0])
+
+
+def to_targets(p: np.ndarray, class_target: Sequence[int], n_targets: int) -> np.ndarray:
+    """クラス（振り分け先）の確率を、分類対象ごとの和にする。最後の軸がクラス。"""
+    out = np.zeros((*p.shape[:-1], n_targets), dtype=np.float64)
+    np.add.at(out, (..., np.asarray(class_target, dtype=int)), p)
+    return out
+
+
+def rank_flat(
+    pc: np.ndarray,
+    classes: Sequence[str],
+    class_target: Sequence[int],
+    targets: Sequence[str],
+    by_dest: bool,
+    top_k: int,
+) -> list[Candidate]:
+    """MLP の確率（画像1枚ぶん、形状 (K,)）から候補を作る。
+
+    by_dest が真なら振り分け先の単位（score1 = 分類対象の確率の和、score2 = score / score1）、
+    偽なら分類対象の単位にまとめる。
+    """
+    pt = to_targets(pc, class_target, len(targets))
+    cands: list[Candidate] = []
+    if by_dest:
+        n_dests = Counter(class_target)
+        for ci in np.argsort(-pc)[:top_k]:
+            ti = int(class_target[int(ci)])
+            score, s1 = float(pc[ci]), float(pt[ti])
+            if n_dests[ti] == 1:
+                cands.append(Candidate(classes[int(ci)], targets[ti], score, s1, 1.0, "none"))
+            else:
+                s2 = score / s1 if s1 > 0 else 0.0
+                cands.append(Candidate(classes[int(ci)], targets[ti], score, s1, s2, "mlp"))
+    else:
+        for ti in np.argsort(-pt)[:top_k]:
+            t = targets[int(ti)]
+            cands.append(Candidate(t, t, float(pt[ti]), float(pt[ti]), None, "none"))
+    cands.sort(key=lambda c: (-c.score, c.path))
+    return [
+        Candidate(c.path, c.target, _clip01(c.score), c.score1, c.score2, c.stage2_method)
+        for c in cands
     ]
 
 
@@ -223,6 +303,7 @@ class SklearnTrainer:
         samples: Sequence[TrainingSample],
         features: Mapping[str, ImageFeatures],
         min_class_size: int,
+        head: str = "logreg",
     ) -> tuple[list[_Image], list[dict[str, str]]]:
         warns: list[dict[str, str]] = []
         seen: dict[str, str] = {}
@@ -256,11 +337,13 @@ class SklearnTrainer:
         counts = Counter(s.dest_path for s in final)
         for dest, n in sorted(counts.items()):
             if n < min_class_size:
+                # 文言は画面（WarningSummary.tsx の describe）が正規表現で読む。変えたら両方を直す
+                note = "accuracy may be low" if head == "mlp" else "stage2 uses kNN"
                 warns.append(
                     {
                         "code": "FEW_IMAGES",
                         "path": dest,
-                        "message": f"{n} images (< {min_class_size}); stage2 uses kNN",
+                        "message": f"{n} images (< {min_class_size}); {note}",
                     }
                 )
         images = [_Image(i, s, features[s.ref.sha256]) for i, s in enumerate(final)]
@@ -308,10 +391,22 @@ class SklearnTrainer:
         signature: FeatureSignature,
         on_progress: ProgressFn | None = None,
     ) -> ModelBundle:
+        head = str(self._s.head)
+        if head not in HEADS:
+            raise AppError("INTERNAL", f"unknown classifier head: {head!r} (choose from {HEADS})")
+        if head == "mlp" and not torch_available():
+            # 黙ってロジスティック回帰に切り替えない（同じ設定で結果が変わるのを避ける）
+            raise AppError(
+                "JOB_FAILED",
+                "学習方法 MLP には torch が必要（`uv sync` で依存グループ ml を入れるか、"
+                "学習方法を「従来の方法」に変える）",
+            )
         with threadpool_limits(limits=BLAS_THREADS):
-            return self._fit(samples, features, signature, on_progress)
+            if head == "mlp":
+                return self._fit_mlp(samples, features, signature, on_progress)
+            return self._fit_logreg(samples, features, signature, on_progress)
 
-    def _fit(
+    def _fit_logreg(
         self,
         samples: Sequence[TrainingSample],
         features: Mapping[str, ImageFeatures],
@@ -329,7 +424,6 @@ class SklearnTrainer:
                 f"need at least 2 targets and {MIN_TOTAL_IMAGES} images "
                 f"(got {len(targets)} targets, {len(images)} images)",
             )
-        dim = images[0].g.shape[0]
         use_tiles = bool(s.train_with_tiles)
         second_stage = bool(s.second_stage)
         gw = float(s.global_weight)
@@ -436,7 +530,6 @@ class SklearnTrainer:
         for t in dests_by_target:
             dests_by_target[t].sort()
         dest_counts = Counter(im.dest for im in images)
-        dest_target = {im.dest: im.target for im in images}
 
         def method_for(t: str) -> str:
             if not second_stage or len(dests_by_target[t]) == 1:
@@ -539,7 +632,76 @@ class SklearnTrainer:
             unknown_rates.append({"target": t, "unknown_rate": rate})
             tick("evaluate")
 
-        # ---- 指標
+        stage2_metrics = []
+        for t in targets:
+            hits = s2_hits.get(t)
+            m = stage2_final[t]
+            stage2_metrics.append(
+                {
+                    "target": t,
+                    "method": m.method,
+                    "n_classes": len(dests_by_target[t]) if second_stage else 1,
+                    "accuracy": float(np.mean(hits)) if hits else None,
+                }
+            )
+        artifact = ClassifierArtifact(
+            targets=targets,
+            stage1=stage1,
+            stage2=stage2_final,
+            ref=ref16,
+            second_stage=second_stage,
+            train_with_tiles=use_tiles,
+            c_value=c_best,
+            ref_sha=[im.sha for im in images],
+            ref_dest=[im.dest for im in images],
+        )
+        return self._finish(
+            artifact,
+            images,
+            y_t,
+            oof_p1,
+            max_sim,
+            cv_cands,
+            (top1_hits, top3_hits),
+            n_splits,
+            stage2_metrics,
+            warns,
+            unknown_rates,
+            rng,
+            (auto_tau1, auto_tau2),
+            signature,
+            t0,
+        )
+
+    def _finish(
+        self,
+        artifact: ClassifierArtifact,
+        images: Sequence[_Image],
+        y_t: np.ndarray,
+        oof_pt: np.ndarray,
+        max_sim: np.ndarray,
+        cv_cands: Mapping[int, Sequence[Candidate]],
+        hits: tuple[int, int],
+        n_splits: int,
+        stage2_metrics: list[dict[str, Any]],
+        warns: list[dict[str, str]],
+        unknown_rates: list[dict[str, Any]],
+        rng: np.random.Generator,
+        auto_tau: tuple[float, float],
+        signature: FeatureSignature,
+        t0: float,
+    ) -> ModelBundle:
+        """指標を組み立て、成果物と cv_results.json を一時フォルダに書く（学習方法に共通）。
+
+        oof_pt は検証側の分類対象の確率 (n, T)、hits は (第1候補の正解数, 上位3候補の正解数)。
+        """
+        s = self._s
+        targets = artifact.targets
+        n = len(images)
+        pred_t = oof_pt.argmax(axis=1)
+        max_prob = oof_pt.max(axis=1)
+        dest_counts = Counter(im.dest for im in images)
+        dest_target = {im.dest: im.target for im in images}
         per_target = []
         for ti, t in enumerate(targets):
             tp = int(((pred_t == ti) & (y_t == ti)).sum())
@@ -554,30 +716,19 @@ class SklearnTrainer:
                 }
             )
         cm = confusion_matrix(y_t, pred_t, labels=list(range(len(targets))))
-        stage2_metrics = []
-        for t in targets:
-            hits = s2_hits.get(t)
-            m = stage2_final[t]
-            stage2_metrics.append(
-                {
-                    "target": t,
-                    "method": m.method,
-                    "n_classes": len(dests_by_target[t]) if second_stage else 1,
-                    "accuracy": float(np.mean(hits)) if hits else None,
-                }
-            )
         sel = np.arange(n)
         if n > MAX_CV_SCORES:
             sel = np.sort(rng.choice(n, MAX_CV_SCORES, replace=False))
         metrics = TrainMetrics.model_validate(
             {
+                "head": artifact.head,
                 "n_samples": n,
                 "n_targets": len(targets),
                 "n_destinations": len(dest_counts),
                 "cv_folds": n_splits,
                 "duration_sec": round(time.monotonic() - t0, 3),
-                "accuracy": top1_hits / n,
-                "top3_accuracy": top3_hits / n,
+                "accuracy": hits[0] / n,
+                "top3_accuracy": hits[1] / n,
                 "stage1": {
                     "per_target": per_target,
                     "confusion": {"labels": targets, "matrix": cm.tolist()},
@@ -599,17 +750,6 @@ class SklearnTrainer:
             }
         ).model_dump()
 
-        artifact = ClassifierArtifact(
-            targets=targets,
-            stage1=stage1,
-            stage2=stage2_final,
-            ref=ref16,
-            second_stage=second_stage,
-            train_with_tiles=use_tiles,
-            c_value=c_best,
-            ref_sha=[im.sha for im in images],
-            ref_dest=[im.dest for im in images],
-        )
         out_dir = Path(s.data_dir) / "models" / "_tmp" / f"fit-{uuid.uuid4().hex[:12]}"
         out_dir.mkdir(parents=True, exist_ok=True)
         joblib.dump(artifact, out_dir / ARTIFACT_FILE, compress=3)
@@ -620,9 +760,209 @@ class SklearnTrainer:
             version=0,
             artifact_dir=out_dir,
             metrics=metrics,
-            thresholds={"tau1": auto_tau1, "tau2": auto_tau2},
+            thresholds={"tau1": auto_tau[0], "tau2": auto_tau[1]},
             signature=signature,
-            feature_dim=dim,
+            feature_dim=int(images[0].g.shape[0]),
             n_images=n,
             created_at=datetime.now(UTC),
+        )
+
+    # ---- MLP
+    def _fit_mlp(
+        self,
+        samples: Sequence[TrainingSample],
+        features: Mapping[str, ImageFeatures],
+        signature: FeatureSignature,
+        on_progress: ProgressFn | None,
+    ) -> ModelBundle:
+        """振り分け先（second_stage が偽なら分類対象）を MLP で直接分類する。評価の定義は従来と同じ。"""
+        t0 = time.monotonic()
+        s = self._s
+        images, warns = self._prepare(samples, features, int(s.min_class_size), head="mlp")
+        targets = sorted({im.target for im in images})
+        if len(targets) < 2 or len(images) < MIN_TOTAL_IMAGES:
+            raise AppError(
+                "NOT_ENOUGH_DATA",
+                f"need at least 2 targets and {MIN_TOTAL_IMAGES} images "
+                f"(got {len(targets)} targets, {len(images)} images)",
+            )
+        use_tiles = bool(s.train_with_tiles)
+        second_stage = bool(s.second_stage)
+        gw = float(s.global_weight)
+
+        n = len(images)
+        t_idx = {t: i for i, t in enumerate(targets)}
+        y_t = np.array([t_idx[im.target] for im in images])
+        labels = [im.dest if second_stage else im.target for im in images]
+        classes = sorted(set(labels))
+        c_idx = {c: i for i, c in enumerate(classes)}
+        y_c = np.array([c_idx[c] for c in labels])
+        class_target = [0] * len(classes)
+        for c, ti in zip(y_c, y_t, strict=True):
+            class_target[int(c)] = int(ti)
+        cols_of: dict[int, list[int]] = defaultdict(list)  # 分類対象 → その振り分け先の列
+        for ci, ti in enumerate(class_target):
+            cols_of[ti].append(ci)
+        g_mat = np.stack([im.g for im in images])
+        n_tiles = np.array([len(im.tiles) for im in images])
+
+        t_counts = np.bincount(y_t)
+        n_splits = int(max(2, min(5, int(np.min(t_counts)))))
+        folds = list(StratifiedKFold(n_splits, shuffle=True, random_state=SEED).split(g_mat, y_t))
+        base_epochs = EPOCHS_TILES if use_tiles else EPOCHS_GLOBAL
+        all_idx = np.arange(n)
+
+        def epochs_for(idxs: np.ndarray) -> int:
+            rows = len(idxs) + (int(n_tiles[idxs].sum()) if use_tiles else 0)
+            return effective_epochs(rows, base_epochs)
+
+        # 分類対象抜き検証の組。分類対象を LOTO_GROUPS 組に分け、1組ずつ丸ごと学習から外す
+        rng = np.random.default_rng(SEED)
+        groups = [
+            g for g in np.array_split(rng.permutation(len(targets)), min(LOTO_GROUPS, len(targets)))
+        ]
+        loto_train = [np.flatnonzero(~np.isin(y_t, g)) for g in groups]
+        # 学習側に分類対象が 2 つ以上残る組だけ学習する（残らなければ「該当なしにならない」と数える）
+        loto_fit = [len(targets) - len(g) >= 2 for g in groups]
+
+        total_steps = (
+            sum(epochs_for(tr) for tr, _ in folds)
+            + epochs_for(all_idx)
+            + sum(epochs_for(tr) for tr, ok in zip(loto_train, loto_fit, strict=True) if ok)
+            + n_splits
+        )
+        step = 0
+
+        def tick(phase: str) -> None:
+            nonlocal step
+            step += 1
+            if on_progress:
+                on_progress(step, total_steps, phase)
+
+        def fit_head(idxs: np.ndarray, report: bool) -> MlpHead:
+            xs, ys = [g_mat[idxs]], [y_c[idxs]]
+            if use_tiles:
+                for i in idxs:
+                    tl = images[int(i)].tiles
+                    if len(tl):
+                        xs.append(tl)
+                        ys.append(np.full(len(tl), y_c[i]))
+            return fit_mlp(
+                np.vstack(xs),
+                np.concatenate(ys),
+                len(classes),
+                epochs=epochs_for(idxs),
+                seed=SEED,
+                on_epoch=(lambda: tick("fit")) if report else None,
+            )
+
+        def image_proba(head: MlpHead, idxs: np.ndarray) -> np.ndarray:
+            """画像ごとのクラスの確率 (len(idxs), K)。混ぜ方は予測（ClassifierArtifact.mlp_image）と同じ。"""
+            if not use_tiles:
+                return head.proba(g_mat[idxs])
+            rows = [images[int(i)].rows() for i in idxs]
+            allp = head.proba(np.vstack(rows))
+            out = np.zeros((len(idxs), len(classes)))
+            pos = 0
+            for k, r in enumerate(rows):
+                out[k] = mix_rows(allp[pos : pos + len(r)], gw, True)
+                pos += len(r)
+            return out
+
+        # ---- 交差検証（検証側の確率を評価としきい値に使う）と最終の学習
+        oof_pc = np.zeros((n, len(classes)))
+        max_sim = np.zeros(n)
+        for tr, te in folds:
+            oof_pc[te] = image_proba(fit_head(tr, True), te)
+            max_sim[te] = (g_mat[te] @ g_mat[tr].T).max(axis=1)
+            tick("evaluate")
+        final = fit_head(all_idx, True)
+        oof_pt = to_targets(oof_pc, class_target, len(targets))
+
+        # ---- 振り分け先の評価
+        top1_hits = top3_hits = 0
+        s2_hits: dict[str, list[int]] = defaultdict(list)
+        cv_cands: dict[int, list[Candidate]] = {}
+        for i, im in enumerate(images):
+            cands = rank_flat(oof_pc[i], classes, class_target, targets, second_stage, 3)
+            cv_cands[i] = cands
+            paths = [c.path for c in cands]
+            top1_hits += int(bool(paths) and paths[0] == labels[i])
+            top3_hits += int(labels[i] in paths)
+            cols = cols_of[int(y_t[i])]
+            if second_stage and len(cols) > 1:  # 正解の分類対象の振り分け先だけで比べる
+                s2_hits[im.target].append(int(cols[int(np.argmax(oof_pc[i, cols]))] == y_c[i]))
+
+        # ---- しきい値
+        max_prob = oof_pt.max(axis=1)
+        correct = oof_pt.argmax(axis=1) == y_t
+        auto_tau1 = _percentile(max_prob[correct], 5.0, 0.0)
+        auto_tau2 = _percentile(max_sim, 5.0, 0.0)
+        tau1 = float(s.tau1) if s.tau1 is not None else auto_tau1
+        tau2 = float(s.tau2) if s.tau2 is not None else auto_tau2
+
+        # ---- 分類対象抜き検証
+        # 外した組の分類対象は、振り分け先がすべて学習から消える。残りは全画像で学習する
+        # （従来の「分類対象ごと 25 枚」の小さな学習では、MLP の確率が τ1 を決めたモデルと合わない。実測）
+        rate_of: dict[int, float] = {}
+        for g, tr, ok in zip(groups, loto_train, loto_fit, strict=True):
+            head = fit_head(tr, True) if ok else None
+            for ti in g:
+                te_idx = np.flatnonzero(y_t == ti)
+                if len(te_idx) > LOTO_TEST_PER_TARGET:
+                    te_idx = rng.choice(te_idx, LOTO_TEST_PER_TARGET, replace=False)
+                sims = (g_mat[te_idx] @ g_mat[np.flatnonzero(y_t != ti)].T).max(axis=1)
+                if head is not None:
+                    pt = to_targets(image_proba(head, te_idx), class_target, len(targets))
+                    probs = pt.max(axis=1)
+                else:
+                    probs = np.ones(len(te_idx))
+                rate_of[int(ti)] = float(np.mean((probs < tau1) | (sims < tau2)))
+        unknown_rates: list[dict[str, Any]] = [
+            {"target": t, "unknown_rate": rate_of[ti]} for ti, t in enumerate(targets)
+        ]
+
+        stage2_metrics = []
+        for ti, t in enumerate(targets):
+            hits = s2_hits.get(t)
+            multi = second_stage and len(cols_of[ti]) > 1
+            stage2_metrics.append(
+                {
+                    "target": t,
+                    "method": "mlp" if multi else "none",
+                    "n_classes": len(cols_of[ti]) if second_stage else 1,
+                    "accuracy": float(np.mean(hits)) if hits else None,
+                }
+            )
+        artifact = ClassifierArtifact(
+            targets=targets,
+            stage1=None,
+            stage2={},
+            ref=g_mat.astype(np.float16),
+            second_stage=second_stage,
+            train_with_tiles=use_tiles,
+            c_value=0.0,
+            ref_sha=[im.sha for im in images],
+            ref_dest=[im.dest for im in images],
+            head="mlp",
+            mlp=final,
+            classes=classes,
+            class_target=class_target,
+        )
+        return self._finish(
+            artifact,
+            images,
+            y_t,
+            oof_pt,
+            max_sim,
+            cv_cands,
+            (top1_hits, top3_hits),
+            n_splits,
+            stage2_metrics,
+            warns,
+            unknown_rates,
+            rng,
+            (auto_tau1, auto_tau2),
+            signature,
+            t0,
         )

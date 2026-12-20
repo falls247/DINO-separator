@@ -18,8 +18,20 @@ export const HEAD_DESCRIPTION: Record<Head, string> = {
   logreg: 'まず分類対象（最上位のフォルダ）を見分け、次にその中の振り分け先を見分ける。GPU がなくても学習できる。一括判定より正解率が下がることがある。',
 };
 
+/** 版に記録される学習方法。設定で選べる Head に、評価スクリプトだけで学習する比較実験用の方法を足したもの。 */
+export type RecordedHead = Head | 'view_mean' | 'view_attn' | 'view_mvt' | 'view_mvt_xy';
+const EXPERIMENT_LABEL: Record<Exclude<RecordedHead, Head>, string> = {
+  view_mean: '比較実験：全体とタイルを平均して判定',
+  view_attn: '比較実験：全体とタイルを重み付けして判定',
+  view_mvt: '比較実験：全体とタイルを互いに参照して判定',
+  view_mvt_xy: '比較実験：全体とタイルを位置つきで互いに参照して判定',
+};
+
 /** 版の学習方法の表示名。学習方法を記録していない古い版は、すべて2段階判定で学習したもの。 */
-export const headLabel = (head: Head | null | undefined): string => HEAD_LABEL[head ?? 'logreg'];
+export const headLabel = (head: RecordedHead | null | undefined): string => {
+  const h = head ?? 'logreg';
+  return h === 'mlp' || h === 'logreg' ? HEAD_LABEL[h] : EXPERIMENT_LABEL[h];
+};
 
 function useHead(): { head: Head; ready: boolean } {
   const settings = useSettings();

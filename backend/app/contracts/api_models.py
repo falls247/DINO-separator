@@ -26,6 +26,8 @@ JobStateName = Literal["queued", "running", "succeeded", "failed"]
 JobPhaseName = Literal["scan", "extract", "fit", "evaluate", "predict"]
 Stage2Method = Literal["logreg", "knn", "none", "mlp"]
 HeadName = Literal["mlp", "logreg"]  # 学習方法。mlp：全振り分け先の一括判定（ニューラルネット）、logreg：分類対象→振り分け先の2段階判定（ロジスティック回帰）
+# 版に記録される学習方法。HeadName に、設定からは選べない比較実験用のタイル統合ヘッド（eval_configs で学習）を足したもの
+HeadKind = Literal["mlp", "logreg", "view_mean", "view_attn", "view_mvt", "view_mvt_xy"]
 
 
 class ErrorResponse(BaseModel):
@@ -392,7 +394,7 @@ class CvScores(BaseModel):
 
 
 class TrainMetrics(BaseModel):
-    head: HeadName | None = None  # この版の学習方法。項目のない古い版は None（2段階判定で学習したもの）
+    head: HeadKind | None = None  # この版の学習方法。項目のない古い版は None（2段階判定で学習したもの）
     # タイルも学習に入れたか（学習開始時の classifier.train_with_tiles）。項目のない古い版は None
     train_with_tiles: bool | None = None
     n_samples: int
@@ -416,7 +418,7 @@ class ModelSummary(BaseModel):
     n_images: int
     accuracy: float | None = None
     top3_accuracy: float | None = None
-    head: HeadName | None = None  # 学習方法。古い版は None（2段階判定で学習したもの）
+    head: HeadKind | None = None  # 学習方法。古い版は None（2段階判定で学習したもの）
     train_with_tiles: bool | None = None  # タイルも学習に入れたか。古い版は None（不明）
     active: bool
     usable: bool

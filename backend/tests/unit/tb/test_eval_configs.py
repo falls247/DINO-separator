@@ -95,3 +95,37 @@ def test_eval_script_rejects_work_dir_inside_library(tmp_path: Path) -> None:
     cfgs.write_text('[{"name": "a"}]')
     with pytest.raises(SystemExit):
         ev.main([str(lib), "--configs", str(cfgs), "--work-dir", str(lib / "work"), "--fake"])
+
+
+def test_eval_script_compares_view_heads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """タイル統合ヘッドを比べられる。学習時間・更新回数・保存容量・通過した誤り・タイル枚数別の列が埋まり、シードを記録する。"""
+    torch = pytest.importorskip("torch")
+    from app.ml import view_heads
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(view_heads, "EPOCHS", 20)
+    monkeypatch.setattr(view_heads, "MIN_STEPS", 20)
+    lib, kind = tmp_path / "lib", tmp_path / "kind"
+    _make_tree(lib, 8, 0)
+    _make_tree(kind, 2, 1)
+    cfgs = tmp_path / "c.json"
+    cfgs.write_text(json.dumps([
+        {"name": "attn", "head": "view_attn", "train_with_tiles": True, "seed": 3},
+        {"name": "xy", "head": "view_mvt_xy", "train_with_tiles": True},
+    ]))
+    work, out = tmp_path / "work", tmp_path / "out.csv"
+    assert ev.main([str(lib), "--configs", str(cfgs), "--work-dir", str(work), "--kind", f"k={kind}", "--fake",
+                    "--format", "csv", "--output", str(out)]) == 0
+    rows = [line.split(",") for line in out.read_text("utf-8-sig").splitlines()]
+    got = {r[0]: dict(zip(rows[0], r, strict=True)) for r in rows[1:]}
+    for name in ("attn", "xy"):
+        r = got[name]
+        assert r["error"] == "" and float(r["accuracy"]) > 0.8
+        assert int(r["train_steps"]) > 0 and float(r["artifact_kb"]) > 0 and float(r["infer_ms"]) > 0
+        assert int(r["pass_errors"]) >= 0 and r["by_tiles"].startswith("0=")  # 小さい画像はタイルなし
+    assert got["attn"]["kind:k"] != "" and got["xy"]["kind:k"] == ""  # 座標つきは SklearnPredictor で分類できない
+    run = json.loads(next((work / "eval_runs").glob("*.json")).read_text("utf-8"))["runs"]
+    assert run[0]["split"]["seed"] == 3 and run[1]["split"]["seed"] == 0
+    assert set(run[0]["result"]["recall"]) == set(COLORS)

@@ -20,6 +20,9 @@
   hold_rate は交差検証の保留率（max_prob < τ1 または max_sim < τ2 の割合。スコアは最大 2,000 件の標本）、
   sec_per_img は抽出した画像の 1 枚あたりの時間（全部キャッシュなら、前に計測した値を引き継ぐ）、
   extracted はこの実行で抽出した枚数、vram_mb はこの実行のピーク VRAM（抽出しなければ空）。
+
+記録：実行のたびに work-dir/eval_runs/<時刻>.json を新規に書く（画像集合の識別子と枚数、分割の種類・乱数シード・
+  分割数、設定、特徴の署名、計測結果）。既存の記録・本番の data_dir・使用中の版は書き換えない。
 """
 
 from __future__ import annotations
@@ -32,7 +35,8 @@ import json
 import sys
 import time
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -44,7 +48,7 @@ from app.fakes.settings import FakeSettings
 from app.ml.extractor import DEFAULT_OUTPUT, OUTPUT_MODES, DinoExtractor, Extractor
 from app.ml.features import CachedFeatureStore
 from app.ml.predictor import SklearnPredictor
-from app.ml.trainer import SklearnTrainer
+from app.ml.trainer import SEED, SklearnTrainer
 from app.store.db import Database
 
 EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"}
@@ -67,6 +71,7 @@ SETTING_KEYS = {
 }
 TIMINGS_FILE = "eval_timings.json"
 HASHES_FILE = "eval_hashes.json"
+RUNS_DIR = "eval_runs"  # 実行ごとの記録（画像集合・分割・乱数シード・設定・計測結果）。実行ごとに新しいファイル
 
 
 @dataclass
@@ -81,6 +86,38 @@ class Row:
     extracted: int = 0
     vram_mb: float | None = None
     kinds: dict[str, float | None] = field(default_factory=dict)
+    cv_folds: int | None = None
+
+
+def image_set_digest(samples: Sequence[TrainingSample]) -> str:
+    """画像集合の識別子。(sha256, 分類対象, 振り分け先) の並びから作る。同じ集合なら実行間で同じ値。"""
+    h = hashlib.sha256()
+    for x in sorted(samples, key=lambda x: (x.ref.sha256, x.target, x.dest_path)):
+        h.update(f"{x.ref.sha256}\t{x.target}\t{x.dest_path}\n".encode())
+    return h.hexdigest()
+
+
+def run_record(
+    cfg: dict[str, Any], samples: Sequence[TrainingSample], row: Row, signature: str | None
+) -> dict[str, Any]:
+    """1設定ぶんの記録。分割は trainer の層化 K 分割（random_state=seed、K=cv_folds）で決まる。"""
+    return {
+        "config": cfg,
+        "feature_signature": signature,
+        "image_set": {"n_images": len(samples), "digest": image_set_digest(samples)},
+        "split": {"kind": "stratified_kfold_by_target", "seed": SEED, "n_splits": row.cv_folds},
+        "result": {k: v for k, v in asdict(row).items() if k != "name"},
+    }
+
+
+def write_run_record(work: Path, records: Sequence[dict[str, Any]]) -> Path:
+    """work/eval_runs/ に新しいファイルとして書く。既存の記録や使用中の版は上書きしない。"""
+    d = work / RUNS_DIR
+    d.mkdir(parents=True, exist_ok=True)
+    path = d / f"{datetime.now(UTC).strftime('%Y%m%dT%H%M%S%fZ')}.json"
+    with open(path, "x", encoding="utf-8") as fh:  # 'x'：同名があれば失敗させる
+        json.dump({"created_at": datetime.now(UTC).isoformat(), "runs": list(records)}, fh, ensure_ascii=False, indent=1)
+    return path
 
 
 def _is_inside(path: Path, root: Path) -> bool:
@@ -168,6 +205,7 @@ class Evaluator:
         tf = work / TIMINGS_FILE
         self.timings: dict[str, float] = json.loads(tf.read_text("utf-8")) if tf.is_file() else {}
         self._extractors: dict[tuple[str, str, str], Extractor] = {}
+        self.signatures: dict[str, str] = {}  # 設定名 → 特徴の署名（記録用）
 
     # 抽出器はモデル・出力ごとに1つ作って設定間で共有する（重みの読み直しを避ける）
     def _extractor(self, model_id: str, model_path: Path | None, output: str) -> Extractor:
@@ -237,6 +275,7 @@ class Evaluator:
                 n, dt = n + n2, dt + dt2
             row.extracted = n
             tkey = f"{store.signature()}"
+            self.signatures[cfg["name"]] = tkey
             if n:
                 self.timings[tkey] = dt / n
                 if torch is not None:
@@ -245,6 +284,7 @@ class Evaluator:
 
             bundle = SklearnTrainer(s).fit(samples, feats, store.signature())
             m = bundle.metrics
+            row.cv_folds = m["cv_folds"]
             row.accuracy, row.top3 = m["accuracy"], m["top3_accuracy"]
             row.unknown_rate = m["unknown_detection"]["mean_rate"]
             tau1 = s.tau1 if s.tau1 is not None else bundle.thresholds["tau1"]
@@ -336,9 +376,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise SystemExit("正解フォルダに画像がない")
         print(f"samples={len(samples)} kinds={ {n: len(v) for n, v in kinds.items()} }", file=sys.stderr)
         rows = []
+        records = []
         for cfg in configs:
             print(f"running {cfg['name']} ...", file=sys.stderr)
             rows.append(ev.run(cfg, samples, kinds))
+            records.append(run_record(cfg, samples, rows[-1], ev.signatures.get(cfg["name"])))
+        print(f"record: {write_run_record(a.work_dir, records)}", file=sys.stderr)
     finally:
         ev.close()
     text = render(rows, list(kinds), a.format)

@@ -18,10 +18,10 @@ from app.contracts.types import (
     Prediction,
     PredictionDetail,
 )
+from app.ml.heads import PROVIDED_FEATURES, HeadInput, combine_rows, detect_mixed
 from app.ml.trainer import (
     ARTIFACT_FILE,
     ClassifierArtifact,
-    combine_rows,
     rank_destinations,
     rank_flat,
     to_targets,
@@ -73,17 +73,27 @@ class SklearnPredictor:
         gw = float(s.global_weight)
 
         by_dest = art.second_stage and bool(s.second_stage)
+        if art.required_features() not in PROVIDED_FEATURES:
+            raise AppError("MODEL_NOT_READY", f"feature format does not match: {art.required_features()}")
         # 項目のない古い版は logreg（2段階判定。ClassifierArtifact の既定値）
-        if art.head == "mlp":
+        view_pt: np.ndarray | None  # タイル別の分類対象の確率。None なら混在を判定しない
+        if art.head != "logreg":  # 未知の種別は image_head が MODEL_NOT_READY にする
+            head = art.image_head()
             if art.classes is None or art.class_target is None:
                 raise AppError("MODEL_NOT_READY", "model artifact is incomplete")
-            pc_rows, p_rows = art.mlp_rows(rows)  # p_rows は分類対象の確率（振り分け先の和）
-            pc = art.mlp_image(pc_rows, gw)
+            out = head.predict_images([HeadInput(g[0], tiles)], gw, bool(art.train_with_tiles))[0]
+            pc = out.image_proba
             p1 = to_targets(pc, art.class_target, len(art.targets))
+            view_pt = (
+                None
+                if out.view_proba is None
+                else to_targets(out.view_proba, art.class_target, len(art.targets))
+            )
             cands = rank_flat(pc, art.classes, art.class_target, art.targets, by_dest, top_k)
         else:
             p_rows = art.stage1_proba(rows)
             p1 = combine_rows(p_rows, gw)
+            view_pt = p_rows[1:] if len(p_rows) > 1 else None
             cands = rank_destinations(p1, rows, art.targets, art.stage2, ref, by_dest, gw, top_k)
 
         tau1 = s.tau1 if s.tau1 is not None else bundle.thresholds.get("tau1", 0.0)
@@ -95,15 +105,10 @@ class SklearnPredictor:
         if max_prob < tau1 or max_sim < tau2:
             flags.add("unknown")
         tile_targets: list[tuple[str, float]] = []
-        if len(tiles) >= 2:
-            tile_p = p_rows[1:]
-            tile_best = tile_p.argmax(axis=1)
-            confident = tile_p.max(axis=1) >= float(s.mixed_confidence)
-            if len(set(tile_best[confident].tolist())) >= 2:
-                flags.add("mixed")
-                tile_targets = [
-                    (art.targets[int(b)], float(tile_p[i, b])) for i, b in enumerate(tile_best)
-                ]
+        mixed = detect_mixed(view_pt, float(s.mixed_confidence))
+        if mixed is not None and view_pt is not None:
+            flags.add("mixed")
+            tile_targets = [(art.targets[b], float(view_pt[i, b])) for i, b in enumerate(mixed)]
         detail = PredictionDetail(
             max_prob=max_prob,
             max_sim=max_sim,

@@ -7,13 +7,25 @@ import { toast } from '../../stores';
 export type Head = NonNullable<SettingsBody['classifier']['head']>;
 
 /**
- * 学習方法の表示名と説明。初めて見る人が選べるように、方式の中身（何をどう見分けるか）で呼び、
- * すべての説明を選択欄の下に常に出す。「従来」「新方式」のような経緯を知らないと分からない呼び方や、説明のない
- * 略称・専門用語を名前にしない（仕組みの名前は説明の中で補う）。
+ * 学習方法の表示名・要約・説明。表示名はモデルの方式名（MLP、Transformer など）を先頭に出し、どの方式か判別できるようにする。
+ * 方式名だけでは初めて見る人に分からないので、要約（何をどう見分けるか）と説明を名前の下に常に出し、略称は説明の中で補う。
+ * 「従来」「新方式」のような経緯を知らないと分からない呼び方はしない。層の数は `ml/view_heads.py`・`ml/patch_heads.py` の既定値と揃える。
  */
 export const HEAD_LABEL: Record<Head, string> = {
-  mlp: '一括判定（ニューラルネット）',
-  logreg: '2段階判定（ロジスティック回帰）',
+  mlp: 'MLP（既定）',
+  logreg: 'ロジスティック回帰（2段階）',
+  view_mean: '平均プーリング＋線形',
+  view_attn: 'Attention MIL（ゲート付き）',
+  view_mvt: 'Transformer（Multi-View、2層）',
+  view_mvt_xy: 'Transformer（Multi-View＋タイル座標、2層）',
+  patch_mean: 'パッチ平均＋線形',
+  patch_xattn: 'Cross-Attention Transformer（1層）',
+  patch_xattn2: 'Cross-Attention Transformer（2層）',
+};
+/** 名前の下に出す、方式の中身の要約。 */
+export const HEAD_SUMMARY: Record<Head, string> = {
+  mlp: 'すべての振り分け先を一度に判定',
+  logreg: '分類対象、振り分け先の順に2段階で判定',
   view_mean: '全体とタイルの平均で判定',
   view_attn: '全体とタイルに重みを付けて判定',
   view_mvt: '全体とタイルを見比べて判定',
@@ -23,29 +35,31 @@ export const HEAD_LABEL: Record<Head, string> = {
   patch_xattn2: '画像の細部（パッチ）から注目する所を2段階で選んで判定',
 };
 export const HEAD_DESCRIPTION: Record<Head, string> = {
-  mlp: 'すべての振り分け先（サブフォルダを含む保存先）を、1つのニューラルネットで一度に見分ける。正解率を優先するときの標準の選択。',
-  logreg: 'まず分類対象（最上位のフォルダ）を見分け、次にその中の振り分け先を見分ける。GPU がなくても学習できる。一括判定より正解率が下がることがある。',
+  mlp: 'すべての振り分け先（サブフォルダを含む保存先）を、1つのニューラルネット（MLP：多層パーセプトロン。隠れ層 1 層）で一度に見分ける。正解率を優先するときの標準の選択。',
+  logreg: 'まず分類対象（最上位のフォルダ）を見分け、次にその中の振り分け先を見分ける。GPU がなくても学習できる。MLP より正解率が下がることがある。',
   view_mean: '画像全体と、画像を重なりのある格子に切った領域（タイル）の特徴を平均して、画像1枚として学習する。タイルをまとめる方法の中で最も単純で、ほかの方法と比べる基準になる。',
-  view_attn: '判定の手がかりになるタイルほど大きな重みで合わせる（重みも学習する）。写っている物が画像の一部にだけあるときに向く。',
-  view_mvt: '画像全体とタイルの特徴を互いに参照させてから判定する（Transformer という仕組み）。タイルどうしの関係も手がかりにする。',
-  view_mvt_xy: '「全体とタイルを見比べて判定」に、各タイルが画像のどこにあるか（位置）を加える。',
+  view_attn: '判定の手がかりになるタイルほど大きな重みで合わせる（重みも学習する。MIL：Multiple Instance Learning、複数の領域から画像1枚の正解を学ぶ方法）。写っている物が画像の一部にだけあるときに向く。',
+  view_mvt: '画像全体とタイルの特徴を互いに参照させてから判定する（Transformer という仕組みを 2 層重ねる）。タイルどうしの関係も手がかりにする。',
+  view_mvt_xy: '「Transformer（Multi-View、2層）」に、各タイルが画像のどこにあるか（位置）を加える。',
   patch_mean: '画像を 16 画素四方の小区画（パッチ）に分けた特徴を格子にまとめて保存し、その平均と画像全体の特徴で判定する。パッチを使う方法の中で最も単純で、比べる基準になる。',
-  patch_xattn: 'パッチの格子から、判定に使う所を学習した 8 個の「注目」で選び出して判定する（Cross-Attention という仕組み）。細部の違いで見分けたいときに向く。',
-  patch_xattn2: '「注目する所を選んで判定」の選び出しを 2 段重ねる。学習に時間がかかる。',
+  patch_xattn: 'パッチの格子から、判定に使う所を学習した 8 個の「注目」で選び出して判定する（Cross-Attention という仕組み。1 層）。細部の違いで見分けたいときに向く。',
+  patch_xattn2: '「Cross-Attention Transformer（1層）」の選び出しを 2 層に重ねる。学習に時間がかかる。',
 };
 
-/** 選択欄の並びとまとまり。 */
+/** 選択欄の並びとまとまり。見出しは入力の単位（全体画像／全体画像＋タイル／パッチ）で分ける。 */
 export const HEAD_GROUPS: { label: string; heads: Head[] }[] = [
-  { label: '画像全体の特徴で判定', heads: ['mlp', 'logreg'] },
-  { label: '全体とタイルをまとめて判定（タイルが必要）', heads: ['view_mean', 'view_attn', 'view_mvt', 'view_mvt_xy'] },
-  { label: '画像の細部（パッチ）で判定（タイルは使わない）', heads: ['patch_mean', 'patch_xattn', 'patch_xattn2'] },
+  { label: '入力：全体画像の特徴', heads: ['mlp', 'logreg'] },
+  { label: '入力：全体画像＋タイル（タイル統合。タイルが必要）', heads: ['view_mean', 'view_attn', 'view_mvt', 'view_mvt_xy'] },
+  { label: '入力：パッチ（全体画像の細部。タイルは使わない）', heads: ['patch_mean', 'patch_xattn', 'patch_xattn2'] },
 ];
 export const ALL_HEADS: Head[] = HEAD_GROUPS.flatMap((g) => g.heads);
 
 export const isPatchHead = (h: Head): boolean => h.startsWith('patch_');
 const isViewHead = (h: Head): boolean => h.startsWith('view_');
 /** 分類（推論）にも torch を使う方法。 */
-const torchToClassify = (h: Head): boolean => h === 'view_mvt' || h === 'view_mvt_xy' || isPatchHead(h);
+export const torchToClassify = (h: Head): boolean => h === 'view_mvt' || h === 'view_mvt_xy' || isPatchHead(h);
+/** 選択欄の選択肢の文字列。分類にも torch が要る方法はそのことを名前の後ろに付ける（版の記録の表示名には付けない）。 */
+export const headOptionLabel = (h: Head): string => (torchToClassify(h) ? `${HEAD_LABEL[h]}・分類にも torch` : HEAD_LABEL[h]);
 
 /** パッチ格子の選択肢（各軸この数以下に縮めて保存する）。 */
 export const PATCH_GRID_CHOICES = [8, 16] as const;
@@ -77,7 +91,7 @@ export function patchStorageNote(grid: number, channels: number, nImages: number
   return `パッチは特徴とは別に保存する。格子 ${grid}×${grid} で 1 枚あたり最大 約 ${fmtSize(per)}${total}。最初の学習で全画像のパッチを抽出する（受信箱の画像も分類のときに抽出する）`;
 }
 
-/** 版の学習方法の表示名。学習方法を記録していない古い版は、すべて2段階判定で学習したもの。 */
+/** 版の学習方法の表示名。学習方法を記録していない古い版は、すべてロジスティック回帰（2段階）で学習したもの。 */
 export const headLabel = (head: Head | null | undefined): string => HEAD_LABEL[head ?? 'logreg'] ?? String(head);
 
 /** 版の記録のパッチ格子の表示。パッチを使わない版（null）は出さない。 */
@@ -121,7 +135,7 @@ export function HeadSelect({ disabled }: { disabled: boolean }) {
           <optgroup key={g.label} label={g.label}>
             {g.heads.map((h) => (
               <option key={h} value={h}>
-                {HEAD_LABEL[h]}
+                {headOptionLabel(h)}
               </option>
             ))}
           </optgroup>
@@ -163,7 +177,7 @@ export function PatchGridSelect({ disabled, channels }: { disabled: boolean; cha
 
 function environmentNote(data: TrainHeads | undefined): string | null {
   if (!data) return null;
-  if (!data.torch_available) return 'この環境には torch がない。使えるのは2段階判定だけ';
+  if (!data.torch_available) return 'この環境には torch がない。使えるのはロジスティック回帰（2段階）だけ';
   return data.gpu_available ? 'この環境では GPU を学習に使える' : 'この環境では GPU を使えない（torch を使う方法は CPU で学習するので遅い）';
 }
 
@@ -212,11 +226,13 @@ export function HeadDescription({ className = '', disabled = false }: { classNam
               const st = status.get(h);
               return (
                 <li key={h} className={h === head ? 'text-fg' : undefined}>
-                  <span className="font-bold">
+                  <span className="block font-bold">
                     {HEAD_LABEL[h]}
                     {h === head && '（選択中）'}
                   </span>
-                  ：{HEAD_DESCRIPTION[h]}
+                  <span className="block pl-2">
+                    {HEAD_SUMMARY[h]}。{HEAD_DESCRIPTION[h]}
+                  </span>
                   <span className="block pl-2">
                     必要なもの：{headNeeds(h).join('／')}
                     {st && !st.available && h !== head && `（今は使えない：${st.reason ?? ''}）`}

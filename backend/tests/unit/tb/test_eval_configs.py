@@ -77,6 +77,14 @@ def test_eval_script_end_to_end_and_cache_reuse(tmp_path: Path, capsys: pytest.C
     assert ev.main(args) == 0  # 同じ設定の再実行では抽出しない
     again = [line.split(",") for line in out.read_text("utf-8-sig").splitlines()]
     assert all(r[head.index("extracted")] == "0" for r in again[1:])
+    # 実行ごとに新しい記録ファイル（画像集合・分割・シード・設定・結果）。前の記録は残る
+    recs = sorted((work / "eval_runs").glob("*.json"))
+    assert len(recs) == 2
+    run = json.loads(recs[0].read_text("utf-8"))["runs"][0]
+    assert run["config"] == {"name": "base"} and run["image_set"]["n_images"] == 24
+    assert run["split"]["seed"] == 0 and run["split"]["n_splits"] >= 2 and run["result"]["accuracy"] > 0.9
+    digests = {json.loads(r.read_text("utf-8"))["runs"][0]["image_set"]["digest"] for r in recs}
+    assert len(digests) == 1  # 同じ画像集合は同じ識別子
     assert (work / "data" / "dino.sqlite3").is_file() and not (lib / "dino.sqlite3").exists()
 
 

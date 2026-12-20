@@ -54,9 +54,10 @@
 | `backend/app/ml/features.py` | `CachedFeatureStore`、`PREPROCESS_VERSION`、`prune` コマンド | TB |
 | `backend/app/maintenance.py` | data_dir の掃除コマンド（`python -m app.maintenance prune`）と、起動時の `models/_tmp` の掃除（`clean_model_tmp`）。data_dir 内の削除は `_delete_in` に集約 | 横断 |
 | `backend/scripts/bench_features.py` | 1画像あたりの時間と VRAM の計測（V1・V5 用） | TB |
-| `backend/scripts/eval_configs.py`（例：`eval_configs.example.json`） | 設定の組み合わせを実データで比べる評価（V1〜V5）。交差検証の正解率・unknown_detection・保留率・抽出時間・VRAM と、`--kind` の種類別正解率を表にする。作業 `data_dir` はリポジトリの外。`--fake` で軽い抽出器（CI のテストは `tests/unit/tb/test_eval_configs.py`） | TB |
+| `backend/scripts/eval_configs.py`（例：`eval_configs.example.json`） | 設定の組み合わせを実データで比べる評価（V1〜V5）。実行ごとに画像集合・分割・シード・設定・結果の記録（`eval_runs/`）を残す。交差検証の正解率・unknown_detection・保留率・抽出時間・VRAM と、`--kind` の種類別正解率を表にする。作業 `data_dir` はリポジトリの外。`--fake` で軽い抽出器（CI のテストは `tests/unit/tb/test_eval_configs.py`） | TB |
 | `backend/scripts/e2e_gpu.py` | GPU での手動の通し確認（`model_path` のモデルで抽出 → 学習 → 分類 → 保存）。作業フォルダはリポジトリの外に置く | TB・TE |
 | `backend/scripts/make_tiny_dinov3.py` | 乱数初期化の小さな DINOv3（HF 形式）をフォルダに作る。実重みなしでパス指定と抽出の経路を確かめる | TB |
+| `backend/app/ml/heads.py` | 分類ヘッドの共通インターフェース。`HeadInput`（全体・タイル、任意で座標・パッチ・有効位置マスク）→ `ClassifierHead.predict_images` → `HeadOutput`（`image_proba`、タイル別 `view_proba` は無ければ None）。`MlpImageHead`、`combine_rows`・`mix_rows`、混在判定 `detect_mixed`。学習の評価（`_fit_mlp` の `image_proba`）と推論（`SklearnPredictor`）が同じ計算を呼ぶ | TC |
 | `backend/app/ml/trainer.py` | `SklearnTrainer`（`Settings.head` で `_fit_mlp`／`_fit_logreg` に分かれ、指標と保存は `_finish` で共通）、成果物 `ClassifierArtifact`・`Stage2Model`、候補生成 `rank_flat`（MLP）・`rank_destinations`（2段階判定）・`combine_rows`・`to_targets`（予測と共有） | TC |
 | `backend/app/ml/mlp_head.py` | MLP ヘッド。`fit_mlp`（torch で学習。CUDA があれば GPU）、`MlpHead`（numpy の重みと `proba`）、`torch_available`、学習の定数 | TC |
 | `backend/app/ml/predictor.py` | `SklearnPredictor`（成果物を版ごとに LRU 3 件でキャッシュ） | TC |
@@ -141,6 +142,8 @@
 | 実装を差し替える | `main.build_container()`（実物）と、必要なら `build_fake_container()` | ルーターが要求ごとに組み立てるサービス（TD）と、Container の実体が同じ DB を見ること |
 | API の変更をフロントに反映する | `cd frontend && npm run gen:api` → `npm run typecheck` → `src/mocks/state.ts` のモック応答 | モックと実 API の両方で確かめる |
 | 学習方法を足す・MLP の構造や学習の定数を変える | `ml/mlp_head.py`（定数・`_build`・`MlpHead.proba`）→ `ml/trainer.py` の `HEADS`・`_fit_*` → `contracts/api_models.py` の `HeadName` → フロントの `HeadSelect.tsx` | 構造を変えたら numpy の `proba` と torch の順伝播を揃える（`test_numpy_proba_matches_torch`）。`MlpHead` の項目を変えると既存の版が読めなくなる。定数を変えたら実データで正解率・該当なし検出率・保留率を測り直す（`measurements.md` 3 節） |
+| 分類ヘッドの種別を足す（アーキテクチャ比較） | `ml/heads.py` に `ClassifierHead` 実装 → `ClassifierArtifact` の `head`・`head_config`・`feature_format` に記録 → `ClassifierArtifact.image_head()` と `trainer.HEADS`・`_fit_*` → `SklearnPredictor.predict` の分岐 → `HeadName`（`contracts/api_models.py`） | 画像単位の確率は `predict_images` 経由にして学習の評価と推論で共有する。`view_proba` を出さないヘッドは混在の疑いを判定しない。パッチ等を使うなら新しい `feature_format` を宣言し、特徴ストアが渡せる形式（`PROVIDED_FEATURES`）に足すまで推論は `MODEL_NOT_READY`。成果物の項目は追加のみ・既定値つき（旧版が読めること）。`tests/unit/tc/test_heads.py` |
+| 設定の比較実験を記録する | `scripts/eval_configs.py`（実行ごとに `work-dir/eval_runs/<時刻>.json`） | 画像集合の識別子・分割（層化 K 分割、シード）・設定・結果を残す。記録は新規作成のみ（上書きしない）。作業 `data_dir` は本番と別 |
 | テーブルを足す | 自トラックの番号帯で `migrations/NNN_<トラック>_*.sql` を追加 | 適用済みのファイルは書き換えない |
 
 ## 7. テスト対応表
@@ -161,6 +164,7 @@
 | `tests/unit/td/test_inbox_images.py` | アップロード（連番・形式不一致・上限超過）、一覧の絞り込み、サムネイル |
 | `tests/unit/td/test_library_thumb.py` | 正解ルートのサムネイル API：学習対象だけ返す、ルート外・直下・隠し・除外・消えた画像は 404、移動後は新しい場所で返す |
 | `tests/unit/tc/test_mlp_head.py`（torch がなければ飛ばす。CI では走らない） | MLP の学習と予測（内訳 score = score1 × score2、予測時に第2段を切ると分類対象単位）、numpy の `proba` と torch の一致、タイルなしで学習した版は推論でタイルを混ぜない、torch なしでは `JOB_FAILED`、学習方法の項目がない古い成果物を2段階判定（`logreg`）として読む |
+| `tests/unit/tc/test_heads.py` | ヘッドの画像単位確率が移行前の計算（行ごとの proba → 混ぜる）と一致（タイルあり・なし）、混在判定の定義（ビュー別なし・タイル1枚・確信なし）、新項目のない版が同じ結果で読める、特徴形式の不一致・未知のヘッド種別が `MODEL_NOT_READY` |
 | `tests/unit/tc/test_tc.py` | 合成データでの正解率、版ごとのタイル学習の記録（`metrics`・`ModelSummary` の `train_with_tiles`、項目のない古い版は `None`）、cv_results.json の保存と `cv-results` API（絞り込み・並び順・ページング・古い版）、サブフォルダが独立した候補になる、少数クラスの k 近傍法、unknown・mixed、再現性、版管理 |
 | `tests/integration/test_pipeline_e2e.py` | 除外 → 学習 → アップロード → 分類 → 保存 → 再学習、キャッシュの再利用、stale と再分類、版の切り替え、取り消し後の再分類、設定変更で使用不可、MODEL_NOT_READY、応答の型、学習ジョブの進捗が scan → extract の順で内訳が合う、実行中のジョブの一覧 API、ハッシュ計算中の中止で計算済みのハッシュが残り版を作らず、モデルを外す |
 | `frontend/src/**/*.test.ts(x)` | 学習方法の選択欄（選ぶと `classifier.head` を保存、学習中は無効、古い版の表示名）、「タイルも学習に使う」（変えると `classifier.train_with_tiles` を保存、学習中は無効、記録のない古い版は表示しない）、混同行列のセル選択（画像一覧・古い版の案内・見つからない・0 件のセル）、設定画面の対象外フォルダ欄の追加・削除、進捗の内訳の表示文、ツリーのチェック連動、ライブラリ読込み中の不定進捗と経過秒、選択状態、キー割り当て、グリッド移動、保留率の目安、設定エラーの分解、画像の URL が中身のハッシュで変わる、保存先選択のツリーの開閉（▶ で保存しない、→ ← の開閉と親への移動、第1候補の祖先を開く、検索で閉じたフォルダも出る）、学習警告の集約 |

@@ -39,12 +39,19 @@ from app.contracts.types import (
     ProgressFn,
     TrainingSample,
 )
+from app.ml.heads import (
+    FEATURES_GLOBAL_TILES,
+    HeadInput,
+    MlpImageHead,
+    combine_rows,
+)
 from app.ml.mlp_head import (
     EPOCHS_GLOBAL,
     EPOCHS_TILES,
     MlpHead,
     effective_epochs,
     fit_mlp,
+    mlp_config,
     torch_available,
 )
 
@@ -117,38 +124,29 @@ class ClassifierArtifact:
     # MLP の出力の列。second_stage で学習した版は振り分け先、そうでなければ分類対象
     classes: list[str] | None = None
     class_target: list[int] | None = None  # 各列の分類対象（targets の添字）
+    # ヘッドの設定（種別 head ごとに決まる。MLP は構造と学習の定数の記録で、推論には使わない）と必要な特徴の形式。
+    # 項目のない古い版は None（空の設定、全体 + タイル）。旧コードが新しい版を読んでも、足した項目は無視される
+    head_config: dict[str, Any] | None = None
+    feature_format: str | None = None
 
     def ref32(self) -> np.ndarray:
         return self.ref.astype(np.float32)
 
-    def mlp_rows(self, rows: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """MLP の行ごとの確率。(クラスの確率 (n, K), 分類対象の確率 (n, T)) を返す。"""
-        if self.mlp is None or self.class_target is None:  # pragma: no cover - 壊れた成果物
-            raise AppError("INTERNAL", "invalid mlp artifact")
-        pc = self.mlp.proba(rows)
-        return pc, to_targets(pc, self.class_target, len(self.targets))
+    def image_head(self) -> MlpImageHead:
+        """画像単位の確率を出すヘッド（学習の評価と推論が共通で使う）。MLP 以外の版は呼ばない。"""
+        if self.head != "mlp" or self.mlp is None or self.class_target is None:
+            raise AppError("MODEL_NOT_READY", f"model artifact is incomplete or unsupported: {self.head}")
+        return MlpImageHead(self.mlp)
 
-    def mlp_image(self, pc_rows: np.ndarray, global_weight: float) -> np.ndarray:
-        """行（全体ビュー、タイル…）の確率を画像1枚の確率にする。
-
-        タイルを混ぜるのは、タイルも学習に入れた版だけ（入れていない版で混ぜると正解率が下がる。実測）。
-        """
-        return mix_rows(pc_rows, global_weight, self.train_with_tiles)
+    def required_features(self) -> str:
+        """この版を使うのに必要な特徴の形式。項目のない古い版は全体 + タイル。"""
+        return self.feature_format or FEATURES_GLOBAL_TILES
 
     def stage1_proba(self, rows: np.ndarray) -> np.ndarray:
         assert self.stage1 is not None
         out = np.zeros((rows.shape[0], len(self.targets)), dtype=np.float64)
         out[:, [int(c) for c in self.stage1.classes_]] = self.stage1.predict_proba(rows)
         return out
-
-
-def combine_rows(p: np.ndarray, global_weight: float) -> np.ndarray:
-    """p[0] が全体ビュー、p[1:] がタイル。重み付きにして和を 1 に戻す。"""
-    if p.shape[0] == 1:
-        return np.asarray(p[0])
-    mixed = np.asarray(global_weight * p[0] + (1.0 - global_weight) * p[1:].max(axis=0))
-    total = float(mixed.sum())
-    return mixed / total if total > 0 else mixed
 
 
 def rank_destinations(
@@ -182,11 +180,6 @@ def rank_destinations(
         Candidate(c.path, c.target, _clip01(c.score), c.score1, c.score2, c.stage2_method)
         for c in cands[:top_k]
     ]
-
-
-def mix_rows(p: np.ndarray, global_weight: float, with_tiles: bool) -> np.ndarray:
-    """MLP の行ごとの確率を画像1枚にまとめる。with_tiles が偽なら全体ビュー（p[0]）だけを使う。"""
-    return combine_rows(p, global_weight) if with_tiles else np.asarray(p[0])
 
 
 def to_targets(p: np.ndarray, class_target: Sequence[int], n_targets: int) -> np.ndarray:
@@ -858,17 +851,11 @@ class SklearnTrainer:
             )
 
         def image_proba(head: MlpHead, idxs: np.ndarray) -> np.ndarray:
-            """画像ごとのクラスの確率 (len(idxs), K)。混ぜ方は予測（ClassifierArtifact.mlp_image）と同じ。"""
-            if not use_tiles:
-                return head.proba(g_mat[idxs])
-            rows = [images[int(i)].rows() for i in idxs]
-            allp = head.proba(np.vstack(rows))
-            out = np.zeros((len(idxs), len(classes)))
-            pos = 0
-            for k, r in enumerate(rows):
-                out[k] = mix_rows(allp[pos : pos + len(r)], gw, True)
-                pos += len(r)
-            return out
+            """画像ごとのクラスの確率 (len(idxs), K)。予測と同じ ClassifierHead の計算を呼ぶ。"""
+            outs = MlpImageHead(head).predict_images(
+                [HeadInput(images[int(i)].g, images[int(i)].tiles) for i in idxs], gw, use_tiles
+            )
+            return np.stack([o.image_proba for o in outs])
 
         # ---- 交差検証（検証側の確率を評価としきい値に使う）と最終の学習
         oof_pc = np.zeros((n, len(classes)))
@@ -949,6 +936,8 @@ class SklearnTrainer:
             mlp=final,
             classes=classes,
             class_target=class_target,
+            head_config=mlp_config(),
+            feature_format=FEATURES_GLOBAL_TILES,
         )
         return self._finish(
             artifact,

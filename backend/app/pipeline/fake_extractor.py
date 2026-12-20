@@ -18,6 +18,7 @@ FAKE_MODEL_ID = "fake:color"
 GRID = 4
 BINS = 4
 DIM = 3 * GRID * GRID + BINS**3
+PATCH = 16
 
 
 def _cell_means(x: np.ndarray) -> np.ndarray:
@@ -56,6 +57,17 @@ class ColorExtractor:
             hist = hist / max(float(hist.sum()), 1.0) - 1.0 / BINS**3
             rows.append(np.concatenate([grid, hist * 4.0]))
         return l2_normalize(np.stack(rows).astype(np.float32))
+
+    def embed_tokens(self, batch: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """TokenExtractor の軽い版。CLS は embed と同じ値、パッチは 16 画素ごとの平均色と標準偏差（残りの次元は 0）。"""
+        vec = self.embed(batch)
+        n, c, h, w = batch.shape
+        gh, gw = h // PATCH, w // PATCH
+        cells = batch[:, :, : gh * PATCH, : gw * PATCH].reshape(n, c, gh, PATCH, gw, PATCH)
+        stats = np.concatenate([cells.mean(axis=(3, 5)) - 0.5, cells.std(axis=(3, 5))], axis=1)  # (N, 6, gh, gw)
+        grid = np.zeros((n, gh, gw, DIM), np.float32)
+        grid[..., : 2 * c] = stats.transpose(0, 2, 3, 1)
+        return vec, vec.copy(), grid
 
     def close(self) -> None:
         pass

@@ -104,12 +104,13 @@ def build_views(
     min_short_side: int,
     mean: Sequence[float],
     std: Sequence[float],
+    with_tiles: bool = True,
 ) -> tuple[np.ndarray, list[np.ndarray]]:
-    """全体ビュー1枚と、タイルのビュー（0枚以上）を返す。"""
+    """全体ビュー1枚と、タイルのビュー（0枚以上）を返す。with_tiles が偽ならタイルを作らない（全体ビューは同じ）。"""
     w, h = img.size
     glob = to_array(img, target_size(w, h, long_side, min_short_side), mean, std)
     tiles = []
-    for box in tile_boxes(w, h, tile_overlap, min_short_side):
+    for box in tile_boxes(w, h, tile_overlap, min_short_side) if with_tiles else []:
         t = img.crop(box)
         tiles.append(to_array(t, target_size(*t.size, long_side, min_short_side), mean, std))
     return glob, tiles

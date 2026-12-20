@@ -65,5 +65,6 @@ describe('学習方法の選択欄', () => {
     expect(headLabel(undefined)).toBe('2段階判定（ロジスティック回帰）');
     expect(headLabel('mlp')).toBe('一括判定（ニューラルネット）');
     expect(headLabel('view_attn')).toBe('比較実験：全体とタイルを重み付けして判定');
+    expect(headLabel('patch_xattn')).toBe('比較実験：画像の細部（小区画）から注目する所を選んで判定');
   });
 });

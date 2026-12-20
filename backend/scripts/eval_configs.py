@@ -6,12 +6,18 @@
 
 - LIBRARY_ROOT：正解フォルダ（直下のフォルダ名が分類対象、その下は振り分け先）。読むだけで書かない。
 - --configs：設定の一覧（JSON の配列）。例は scripts/eval_configs.example.json。タイル統合ヘッドの比較（Issue #20）は
-  scripts/eval_configs.tile_heads.json（同じ画像・同じ分割で、タイルありの現行 MLP と比べる）。
+  scripts/eval_configs.tile_heads.json（同じ画像・同じ分割で、タイルありの現行 MLP と比べる）。パッチ特徴のヘッドの
+  比較（Issue #21）は scripts/eval_configs.patch_heads.json（全体画像だけの現行 MLP、タイルありの現行 MLP と比べる）。
   各要素のキー：name（必須）、long_side、tile_overlap、min_short_side、batch_size、model_id、model_path、
-  output（cls / patch_mean / concat）、head（mlp / logreg / view_mean / view_attn / view_mvt / view_mvt_xy。
-  省略時は logreg。view_* は全体とタイルを統合するヘッドで設定画面からは選べない。view_mean は単純平均、view_attn は
-  Attention MIL、view_mvt は Multi-View Transformer、view_mvt_xy はタイル座標の埋め込みつき）、train_with_tiles、
-  global_weight、second_stage、min_class_size、tau1、tau2、seed（交差検証の分割と学習の乱数。省略時は trainer.SEED）。
+  output（cls / patch_mean / concat）、head（mlp / logreg / view_mean / view_attn / view_mvt / view_mvt_xy /
+  patch_mean / patch_xattn / patch_xattn2。省略時は logreg。view_* は全体とタイルを統合するヘッドで設定画面からは
+  選べない。view_mean は単純平均、view_attn は Attention MIL、view_mvt は Multi-View Transformer、view_mvt_xy は
+  タイル座標の埋め込みつき。patch_* は全体画像の CLS とパッチ格子を使うヘッドで、patch_xattn は 8 個の Query の
+  Cross-Attention 1 層、patch_xattn2 は 2 層、patch_mean はパッチ列の単純平均の対照条件）、train_with_tiles、
+  global_weight、second_stage、min_class_size、tau1、tau2、seed（交差検証の分割と学習の乱数。省略時は trainer.SEED）、
+  patch_grid（パッチ格子を保存する特徴にする。各軸この数以下へ面積平均で縮める。0 は全パッチ。patch_* では必須。
+  全体画像だけを抽出し、タイルを作らないので train_with_tiles とは併用できない。キャッシュは格子ごとに別）。
+  全パッチ（patch_grid=0）は 768×768 で 1 枚約 4.5 MiB になる。先に少数画像の正解フォルダで feat_kb を測ってから使う。
 - --work-dir：作業用の data_dir（特徴キャッシュ・DB）。リポジトリと LIBRARY_ROOT の外に置く（本番の data_dir は使わない）。
   特徴キャッシュは設定間・実行間で再利用する。同じ設定の再実行では抽出しない（抽出枚数が 0 になる）。
 - --kind：種類別の評価用フォルダ（名前=パス、複数可。LIBRARY_ROOT と同じ構成）。正解フォルダで学習した分類器で
@@ -25,9 +31,14 @@
   extracted はこの実行で抽出した枚数、vram_mb はこの実行のピーク VRAM（抽出しなければ空）、
   train_sec は学習時間（metrics.duration_sec）、train_steps は最後の学習の更新回数（MLP とタイル統合ヘッド）、
   train_vram_mb は学習のピーク VRAM、infer_ms は 1 枚ずつ予測したときの 1 枚あたりの時間（SklearnPredictor.predict。
-  座標つきのヘッドは特徴ストアが座標を渡せないため、ヘッドの計算だけ）、artifact_kb は model.joblib の大きさ、
+  座標つきのヘッドとパッチ特徴のヘッドは SklearnPredictor で分類できないため、ヘッドの計算だけ。パッチ特徴のヘッドは
+  torch で、CUDA があれば GPU。パッチのファイルの読み込みを含む）、artifact_kb は model.joblib の大きさ、
   pass_errors は保留されずに通過した誤り（交差検証の全画像）、by_tiles はタイル枚数別の第1候補の正解率（枚数=正解率(画像数)）。
-  座標つきのヘッドは --kind の評価を飛ばす（空欄）。
+  feat_kb は特徴キャッシュの 1 枚あたりの大きさ（パッチ格子のファイルを含む）、load_ms は特徴の読み込み（パッチは
+  全部読む）の 1 枚あたりの時間（最大 200 枚。抽出の直後はページキャッシュに乗るので短めに出る）、
+  patch_tokens はパッチの 1 枚あたりの平均の数（記録には格子の形ごとの枚数 patch_grids も残す）、
+  rss_mb はプロセスの最大常駐メモリ（それまでに実行した設定を含む。設定ごとに測るなら 1 設定ずつ実行する）。
+  座標つきのヘッドとパッチ特徴のヘッドは --kind の評価を飛ばす（空欄）。
 
 記録：実行のたびに work-dir/eval_runs/<時刻>.json を新規に書く（画像集合の識別子と枚数、分割の種類・乱数シード・
   分割数、設定、特徴の署名、計測結果）。既存の記録・本番の data_dir・使用中の版は書き換えない。
@@ -40,8 +51,10 @@ import csv
 import hashlib
 import io
 import json
+import resource
 import sys
 import time
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
@@ -58,6 +71,7 @@ from app.ml import trainer as trainer_mod
 from app.ml.extractor import DEFAULT_OUTPUT, OUTPUT_MODES, DinoExtractor, Extractor
 from app.ml.features import CachedFeatureStore
 from app.ml.heads import PROVIDED_FEATURES, HeadInput
+from app.ml.patch_heads import PATCH_KINDS
 from app.ml.predictor import SklearnPredictor
 from app.ml.trainer import ARTIFACT_FILE, CV_RESULTS_FILE, SEED, ClassifierArtifact, SklearnTrainer
 from app.ml.view_heads import VIEW_KINDS, normalized_tile_boxes
@@ -109,6 +123,11 @@ class Row:
     pass_errors: int | None = None
     by_tiles: dict[str, tuple[float, int]] = field(default_factory=dict)  # タイル枚数 → (正解率, 画像数)
     recall: dict[str, float] = field(default_factory=dict)  # 分類対象別の再現率（記録のみ）
+    feat_kb: float | None = None
+    load_ms: float | None = None
+    patch_tokens: float | None = None
+    patch_grids: dict[str, int] = field(default_factory=dict)  # パッチ格子の形（縦x横）→ 画像数（記録のみ）
+    rss_mb: float | None = None
 
 
 def image_set_digest(samples: Sequence[TrainingSample]) -> str:
@@ -208,11 +227,18 @@ def load_configs(path: Path) -> list[dict[str, Any]]:
         if c["name"] in names:
             raise SystemExit(f"設定名が重複: {c['name']}")
         names.add(c["name"])
-        unknown = set(c) - SETTING_KEYS - {"name", "output", "seed"}
+        unknown = set(c) - SETTING_KEYS - {"name", "output", "seed", "patch_grid"}
         if unknown:
             raise SystemExit(f"設定 {c['name']} に未知のキー: {sorted(unknown)}")
         if c.get("output", DEFAULT_OUTPUT) not in OUTPUT_MODES:
             raise SystemExit(f"設定 {c['name']} の output は {OUTPUT_MODES} のいずれか")
+        grid = c.get("patch_grid")
+        if grid is not None and (isinstance(grid, bool) or not isinstance(grid, int) or grid < 0):
+            raise SystemExit(f"設定 {c['name']} の patch_grid は 0 以上の整数（0 は全パッチ）")
+        if grid is not None and c.get("train_with_tiles"):
+            raise SystemExit(f"設定 {c['name']}：patch_grid の特徴はタイルを作らない（train_with_tiles と併用できない）")
+        if c.get("head") in PATCH_KINDS and grid is None:
+            raise SystemExit(f"設定 {c['name']}：head {c['head']} には patch_grid が必要")
     return raw
 
 
@@ -285,13 +311,14 @@ class Evaluator:
         s = self._settings(cfg)
         output = cfg.get("output", DEFAULT_OUTPUT)
         ex = self._extractor(s.model_id, s.model_path, output)
-        store = CachedFeatureStore(s, self.db, extractor=ex, output_mode=output)
+        store = CachedFeatureStore(s, self.db, extractor=ex, output_mode=output, patch_grid=cfg.get("patch_grid"))
         try:
             torch = _torch()
             if torch is not None:
                 torch.cuda.reset_peak_memory_stats()
             feats, n, dt = self._extract(store, samples)
-            for ks in kinds.values():
+            # パッチつきの特徴のヘッドは --kind を評価しない（SklearnPredictor で分類できない）ので、評価用フォルダは抽出しない
+            for ks in kinds.values() if cfg.get("patch_grid") is None else []:
                 f, n2, dt2 = self._extract(store, ks)
                 feats.update(f)
                 n, dt = n + n2, dt + dt2
@@ -303,6 +330,11 @@ class Evaluator:
                 if torch is not None:
                     row.vram_mb = torch.cuda.max_memory_allocated() / 2**20
             row.sec_per_img = self.timings.get(tkey)
+            row.feat_kb, row.load_ms = storage_cost(store, samples)
+            grids = [f.patches.shape[:2] for x in samples if (f := feats.get(x.ref.sha256)) is not None and f.patches is not None]
+            if grids:
+                row.patch_tokens = float(np.mean([h * w for h, w in grids]))
+                row.patch_grids = {f"{h}x{w}": n for (h, w), n in sorted(Counter(grids).items())}
 
             store.release()  # 学習のピーク VRAM に抽出器を入れない
             if torch is not None:
@@ -334,7 +366,7 @@ class Evaluator:
             predictor = SklearnPredictor(s)
             row.infer_ms = infer_ms(predictor, bundle, art, samples, feats, s)
             if art.required_features() not in PROVIDED_FEATURES:
-                return row  # 座標つきのヘッドは SklearnPredictor で分類できない（--kind は空欄）
+                return row  # 座標つき・パッチ特徴のヘッドは SklearnPredictor で分類できない（--kind は空欄）
             train_shas = {x.ref.sha256 for x in samples}
             for kname, ks in kinds.items():
                 hits = total = 0
@@ -352,7 +384,24 @@ class Evaluator:
             row.error = f"{type(exc).__name__}: {str(exc)[:200]}"
         finally:
             store.release()
+            row.rss_mb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024  # Linux は KiB
         return row
+
+
+def storage_cost(store: CachedFeatureStore, samples: Sequence[TrainingSample]) -> tuple[float | None, float | None]:
+    """(キャッシュの 1 枚あたりの KiB, 読み込みの 1 枚あたりのミリ秒)。読み込みはパッチ格子を全部読むまでを測る。"""
+    shas = list(dict.fromkeys(x.ref.sha256 for x in samples))
+    sizes = [b for sha in shas if (b := store.stored_bytes(sha))]
+    refs = list({x.ref.sha256: x.ref for x in samples}.values())[:INFER_IMAGES]
+    if not sizes or not refs:
+        return None, None
+    t0 = time.perf_counter()
+    loaded = store.get_or_compute(refs).features
+    for f in loaded.values():
+        if f.patches is not None:
+            np.asarray(f.patches, dtype=np.float32)  # メモリマップを実際に読む
+    dt = time.perf_counter() - t0
+    return float(np.mean(sizes)) / 1024, dt / max(1, len(loaded)) * 1000
 
 
 def cv_breakdown(
@@ -396,7 +445,9 @@ def infer_ms(
     for x in xs:
         f = feats[x.ref.sha256]
         boxes = normalized_tile_boxes(x.ref.abs_path, float(s.tile_overlap), int(s.min_short_side)) if use_xy else None
-        inputs.append(HeadInput(f.global_vec, f.tile_vecs, boxes))
+        patches = None if f.patches is None else [f.patches.reshape(-1, f.patches.shape[-1])]
+        inputs.append(HeadInput(f.global_vec, f.tile_vecs, boxes, patches=patches, cls_vec=f.cls_vec))
+    head.predict_images(inputs[:1], float(s.global_weight), bool(art.train_with_tiles))  # モデルの組み立てを計測に入れない
     t0 = time.perf_counter()
     for inp in inputs:
         head.predict_images([inp], float(s.global_weight), bool(art.train_with_tiles))
@@ -414,6 +465,7 @@ def _torch() -> Any:
 def render(rows: Sequence[Row], kind_names: Sequence[str], fmt: str) -> str:
     head = ["config", "accuracy", "top3", "unknown_rate", "hold_rate", "sec_per_img", "extracted", "vram_mb"]
     head += ["train_sec", "train_steps", "train_vram_mb", "infer_ms", "artifact_kb", "pass_errors", "by_tiles"]
+    head += ["feat_kb", "load_ms", "patch_tokens", "rss_mb"]
     head += [f"kind:{k}" for k in kind_names] + ["error"]
 
     def f(v: float | None, nd: int = 3) -> str:
@@ -424,6 +476,7 @@ def render(rows: Sequence[Row], kind_names: Sequence[str], fmt: str) -> str:
         + [f(r.train_sec, 1), "" if r.train_steps is None else str(r.train_steps), f(r.train_vram_mb, 0), f(r.infer_ms, 2)]
         + [f(r.artifact_kb, 0), "" if r.pass_errors is None else str(r.pass_errors)]
         + [" ".join(f"{k}={a:.3f}({n})" for k, (a, n) in r.by_tiles.items())]
+        + [f(r.feat_kb, 1), f(r.load_ms, 2), f(r.patch_tokens, 1), f(r.rss_mb, 0)]
         + [f(r.kinds.get(k)) for k in kind_names]
         + [r.error or ""]
         for r in rows

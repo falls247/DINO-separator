@@ -19,12 +19,23 @@ export const HEAD_DESCRIPTION: Record<Head, string> = {
 };
 
 /** 版に記録される学習方法。設定で選べる Head に、評価スクリプトだけで学習する比較実験用の方法を足したもの。 */
-export type RecordedHead = Head | 'view_mean' | 'view_attn' | 'view_mvt' | 'view_mvt_xy';
+export type RecordedHead =
+  | Head
+  | 'view_mean'
+  | 'view_attn'
+  | 'view_mvt'
+  | 'view_mvt_xy'
+  | 'patch_mean'
+  | 'patch_xattn'
+  | 'patch_xattn2';
 const EXPERIMENT_LABEL: Record<Exclude<RecordedHead, Head>, string> = {
   view_mean: '比較実験：全体とタイルを平均して判定',
   view_attn: '比較実験：全体とタイルを重み付けして判定',
   view_mvt: '比較実験：全体とタイルを互いに参照して判定',
   view_mvt_xy: '比較実験：全体とタイルを位置つきで互いに参照して判定',
+  patch_mean: '比較実験：画像の細部（小区画）を平均して判定',
+  patch_xattn: '比較実験：画像の細部（小区画）から注目する所を選んで判定',
+  patch_xattn2: '比較実験：画像の細部（小区画）から注目する所を2段階で選んで判定',
 };
 
 /** 版の学習方法の表示名。学習方法を記録していない古い版は、すべて2段階判定で学習したもの。 */

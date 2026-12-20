@@ -17,6 +17,7 @@ IMAGENET_STD: tuple[float, ...] = (0.229, 0.224, 0.225)
 WEIGHT_FILES = ("model.safetensors", "pytorch_model.bin")
 OUTPUT_MODES = ("concat", "cls", "patch_mean")  # 抽出器の出力。既定は連結（V2 で比較する）
 DEFAULT_OUTPUT = "concat"
+PATCH_SIZE = 16  # ViT のパッチの一辺（画素）。preprocess.PATCH と同じ
 
 
 class ExtractorOOM(Exception):
@@ -38,6 +39,17 @@ class Extractor(Protocol):
     def dim(self) -> int: ...
     def embed(self, batch: np.ndarray) -> np.ndarray: ...
     def close(self) -> None: ...
+
+
+class TokenExtractor(Extractor, Protocol):
+    """パッチ格子も返せる抽出器（Issue #21 の比較実験。特徴ストアのパッチつきの構成だけが使う）。"""
+
+    def embed_tokens(self, batch: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """(embed と同じ (N, D), CLS だけを L2 正規化した (N, H), パッチ格子 (N, H/16, W/16, H) float32)。
+
+        パッチ格子はレジスタートークンを除き、行優先（上の行から左→右）の並びを (縦, 横) に戻したもの。正規化しない。
+        """
+        ...
 
 
 def l2_normalize(x: np.ndarray) -> np.ndarray:
@@ -164,21 +176,37 @@ class DinoExtractor:
         return self._dim
 
     def embed(self, batch: np.ndarray) -> np.ndarray:
+        return self._forward(batch, tokens=False)[0]
+
+    def embed_tokens(self, batch: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        vec, cls, grid = self._forward(batch, tokens=True)
+        assert cls is not None and grid is not None
+        return vec, cls, grid
+
+    def _forward(self, batch: np.ndarray, tokens: bool) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None]:
         self._load()
         import torch
 
+        gh, gw = batch.shape[2] // PATCH_SIZE, batch.shape[3] // PATCH_SIZE
         try:
             with torch.inference_mode():
                 x = torch.from_numpy(batch).to(self._device, dtype=self._model.dtype)
                 h = self._model(pixel_values=x).last_hidden_state
                 cls = h[:, 0]
-                patch = h[:, 1 + self._n_reg :].mean(dim=1)
+                patches = h[:, 1 + self._n_reg :]
+                patch = patches.mean(dim=1)
                 parts = {"concat": [cls, patch], "cls": [cls], "patch_mean": [patch]}[self.output]
                 vec = torch.cat(parts, dim=-1).float().cpu().numpy()
+                cls_np = grid = None
+                if tokens:
+                    if patches.shape[1] != gh * gw:  # 入力は 16 の倍数（preprocess）。合わなければ並びが崩れている
+                        raise ValueError(f"patch tokens {patches.shape[1]} != {gh}x{gw}")
+                    cls_np = cls.float().cpu().numpy()
+                    grid = patches.float().reshape(len(batch), gh, gw, -1).cpu().numpy()
         except torch.cuda.OutOfMemoryError as exc:
             torch.cuda.empty_cache()
             raise ExtractorOOM(str(exc)[:200]) from exc
-        return l2_normalize(vec)
+        return l2_normalize(vec), None if cls_np is None else l2_normalize(cls_np), grid
 
     def close(self) -> None:
         """モデルを外して VRAM を返す。次の embed で読み直す。"""

@@ -46,7 +46,7 @@ const sentClassifier = (f: ReturnType<typeof mockFetch>) => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('学習方法の選択欄', () => {
-  it('設定の値を表示し、選ぶと classifier.head を保存する。すべての方法の説明を常に出す', async () => {
+  it('設定の値を表示し、選ぶと classifier.head を保存する。説明は既定で選択中の方法だけ出し、選び直すと切り替わる', async () => {
     const f = mockFetch({ head: 'mlp' });
     renderIt(false);
     const select = screen.getByRole('combobox', { name: '学習方法' }) as HTMLSelectElement;
@@ -70,18 +70,47 @@ describe('学習方法の選択欄', () => {
     // まとまりの見出しは入力の単位で分ける
     expect(Array.from(select.querySelectorAll('optgroup')).map((g) => g.label)).toEqual(HEAD_GROUPS.map((g) => g.label));
     expect(HEAD_GROUPS.map((g) => g.label.split('（')[0])).toEqual(['入力：全体画像の特徴', '入力：全体画像＋タイル', '入力：パッチ']);
-    // 方式名だけで分からないので、要約と説明を名前の下に常に出す
+    // 方式名だけで分からないので、選択中の方法の要約と説明を名前の下に出す。ほかの方法の説明は既定では出さない
     expect(screen.getByText(/すべての振り分け先を一度に判定。.*1つのニューラルネット（MLP：多層パーセプトロン/)).toBeTruthy();
-    expect(screen.getByText(/全体とタイルを見比べて判定。/)).toBeTruthy();
-    expect(screen.getByText(/まず分類対象（最上位のフォルダ）を見分け/)).toBeTruthy();
-    expect(screen.getByText(/8 個の「注目」で選び出して判定する/)).toBeTruthy();
     expect(screen.getByText('MLP（既定）（選択中）')).toBeTruthy();
+    expect(screen.queryByText(/まず分類対象（最上位のフォルダ）を見分け/)).toBeNull();
+    expect(screen.queryByText(/全体とタイルを見比べて判定。/)).toBeNull();
+    expect((screen.getByRole('checkbox', { name: /説明文表示/ }) as HTMLInputElement).checked).toBe(false);
     expect(screen.getByText(/この環境では GPU を使えない/)).toBeTruthy();
     fireEvent.change(select, { target: { value: 'logreg' } });
     await waitFor(() => expect(f.mock.calls.some((c) => (c[1] as RequestInit | undefined)?.method === 'PUT')).toBe(true));
     expect(sentClassifier(f)).toEqual({ top_k: 3, patch_grid: 16, head: 'logreg' }); // 他の設定値は保ったまま送る
     await waitFor(() => expect(select.value).toBe('logreg'));
     expect(screen.getByText('ロジスティック回帰（2段階）（選択中）')).toBeTruthy();
+    expect(screen.getByText(/まず分類対象（最上位のフォルダ）を見分け/)).toBeTruthy();
+    expect(screen.queryByText(/1つのニューラルネット（MLP：多層パーセプトロン/)).toBeNull();
+  });
+
+  it('「説明文表示」をオンにすると、すべての方法の説明と、選択中でない方法を使えない理由を方法ごとに出す', async () => {
+    mockFetch({ head: 'mlp' }, { view_mean: 'タイルが必要', view_attn: 'タイルが必要' });
+    renderIt(false);
+    await screen.findByText('MLP（既定）（選択中）');
+    fireEvent.click(screen.getByRole('checkbox', { name: /説明文表示/ }));
+    expect(screen.getByText(/すべての振り分け先を一度に判定。/)).toBeTruthy();
+    expect(screen.getByText(/まず分類対象（最上位のフォルダ）を見分け/)).toBeTruthy();
+    expect(screen.getByText(/全体とタイルを見比べて判定。/)).toBeTruthy();
+    expect(screen.getByText(/8 個の「注目」で選び出して判定する/)).toBeTruthy();
+    expect(screen.getAllByText(/（今は使えない：タイルが必要）/)).toHaveLength(2);
+    expect(screen.queryByRole('list', { name: '今は使えない学習方法' })).toBeNull(); // 方法ごとに出すので、まとめの行は出さない
+    expect(screen.getByText(/この環境では GPU を使えない/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('checkbox', { name: /説明文表示/ }));
+    expect(screen.queryByText(/まず分類対象（最上位のフォルダ）を見分け/)).toBeNull();
+  });
+
+  it('既定の表示でも、選択中でない方法を今は使えない理由を、理由ごとにまとめて出す', async () => {
+    mockFetch({ head: 'mlp' }, { view_mean: 'タイルが必要', view_attn: 'タイルが必要', patch_mean: 'パッチが必要' });
+    renderIt(false);
+    const list = await screen.findByRole('list', { name: '今は使えない学習方法' });
+    expect(Array.from(list.querySelectorAll('li')).map((li) => li.textContent)).toEqual([
+      '今は使えない：平均プーリング＋線形、Attention MIL（ゲート付き）（タイルが必要）',
+      '今は使えない：パッチ平均＋線形（パッチが必要）',
+    ]);
+    expect(screen.getByText(/この環境では GPU を使えない/)).toBeTruthy();
   });
 
   it('パッチを使う方法では、パッチ格子の選択欄と容量の目安を出し、選ぶと classifier.patch_grid を保存する', async () => {
@@ -110,6 +139,8 @@ describe('学習方法の選択欄', () => {
     renderIt(false);
     const alert = await screen.findByRole('alert');
     expect(within(alert).getByText(/選択中の学習方法では学習を始められない：タイルが必要/)).toBeTruthy();
+    // 選択中の方法の理由は警告に出すので、まとめの行には重ねて出さない
+    expect(screen.queryByRole('list', { name: '今は使えない学習方法' })).toBeNull();
   });
 
   it('学習中は変えられない', async () => {

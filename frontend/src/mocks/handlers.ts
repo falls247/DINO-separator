@@ -43,6 +43,7 @@ export const handlers = [
   })),
 
   http.get('/api/train/summary', wrap(() => db.trainSummary())),
+  http.get('/api/train/heads', wrap(() => db.trainHeads())),
   http.post('/api/train', wrap(() => ({ job_id: db.startTrain() }))),
   http.get('/api/models', wrap(() => db.listModels())),
   http.get('/api/models/:version', wrap(({ params }) => db.getModel(Number(params.version)))),

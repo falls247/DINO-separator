@@ -1,4 +1,4 @@
-"""パッチ特徴の Cross-Attention ヘッド（TC、Issue #21 の比較実験）。全体画像の CLS とパッチ格子から、画像ごとに1つの確率を出す。
+"""パッチ特徴の Cross-Attention ヘッド（TC、Issue #21 で追加。学習画面で選べる。ADR-013）。全体画像の CLS とパッチ格子から、画像ごとに1つの確率を出す。
 
 構成：
 - パッチ列 (P, H) → LayerNorm → Linear(H→EMBED) を Key / Value の元にする（P は画像ごとに違う。埋め草はマスクで外す）
@@ -14,8 +14,8 @@
   eval モード・inference_mode で計算する（CUDA があれば GPU、なければ CPU。Transformer 系のヘッドは推論も torch とする
   オーナーの方針）。式は `_net` の1か所だけにある
 - ビュー別の確率は出さない（混在の疑いを判定しない）。タイルと global_weight は使わない（全体画像だけ）
-- 特徴ストアの既定の構成はパッチを渡さないため、特徴の形式 `FEATURES_GLOBAL_PATCHES` は `PROVIDED_FEATURES` に
-  入れない（`SklearnPredictor` では `MODEL_NOT_READY`。評価スクリプトの中だけで使う）
+- 特徴の形式は `FEATURES_GLOBAL_PATCHES`。特徴ストアは版の記録したパッチ格子（metrics.patch_grid）の構成で
+  特徴を渡す（学習画面で選べる。ADR-013）
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ from typing import Any
 import numpy as np
 
 from app.contracts.errors import AppError
-from app.ml.heads import HeadInput, HeadOutput
+from app.ml.heads import FEATURES_GLOBAL_PATCHES, HeadInput, HeadOutput
 
 log = logging.getLogger(__name__)
 
@@ -39,7 +39,6 @@ PATCH_KINDS: dict[str, tuple[str, int]] = {
     "patch_xattn": ("xattn", 1),
     "patch_xattn2": ("xattn", 2),
 }
-FEATURES_GLOBAL_PATCHES = "global+patches"  # CLS と全体画像のパッチ格子
 
 EMBED = 256
 N_QUERIES = 8

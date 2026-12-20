@@ -6,6 +6,7 @@ export const qk = {
   settings: ['settings'] as const,
   tree: ['tree'] as const,
   trainSummary: ['train-summary'] as const,
+  trainHeads: ['train-heads'] as const,
   models: ['models'] as const,
   model: (v: number) => ['models', v] as const,
   inbox: ['inbox'] as const,
@@ -18,6 +19,8 @@ export const qk = {
 export const useSettings = () => useQuery({ queryKey: qk.settings, queryFn: api.getSettings, staleTime: 0, refetchOnMount: 'always' });
 export const useTree = () => useQuery({ queryKey: qk.tree, queryFn: api.getTree, staleTime: 0, refetchOnMount: 'always' });
 export const useTrainSummary = () => useQuery({ queryKey: qk.trainSummary, queryFn: api.getTrainSummary, staleTime: 0, refetchOnMount: 'always' });
+// 学習方法ごとの、学習を始められるか。設定（学習方法・タイル）を保存したら取り直す
+export const useTrainHeads = () => useQuery({ queryKey: qk.trainHeads, queryFn: api.getTrainHeads, staleTime: 0, refetchOnMount: 'always' });
 export const useModels = () => useQuery({ queryKey: qk.models, queryFn: api.listModels, staleTime: 0, refetchOnMount: 'always' });
 export const useModel = (version: number | null) =>
   useQuery({ queryKey: qk.model(version ?? -1), queryFn: () => api.getModel(version as number), enabled: version !== null, placeholderData: keepPreviousData });
@@ -55,6 +58,7 @@ export function useSaveSettings() {
       qc.setQueryData(qk.settings, res);
       void qc.invalidateQueries({ queryKey: qk.tree });
       void qc.invalidateQueries({ queryKey: qk.trainSummary });
+      void qc.invalidateQueries({ queryKey: qk.trainHeads });
     },
   });
 }

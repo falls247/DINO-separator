@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -64,9 +64,12 @@ class ImageRef:
 class ImageFeatures:
     global_vec: np.ndarray  # 形状 (D,)、L2 正規化済み
     tile_vecs: np.ndarray  # 形状 (T, D)、L2 正規化済み。T は 0 以上
-    # パッチ特徴（Issue #21 の比較実験。特徴ストアをパッチつきで作ったときだけ入る。既定は None）
+    # パッチ特徴（パッチ特徴の学習方法を選んだときだけ入る。FeatureNeed.patch_grid。既定は None）
     cls_vec: np.ndarray | None = None  # 形状 (H,)、CLS トークンだけを L2 正規化したもの
     patches: np.ndarray | None = None  # 形状 (h, w, H)、全体ビューのパッチ格子（レジスター除外、プーリング後、float16）
+    # タイルの正規化座標 (T, 4)（x0, y0, x1, y1 を画像の幅・高さで割ったもの）。画像の大きさが分かるときだけ入る
+    # （FeatureNeed.tile_boxes なら必ず入る）。tile_vecs と同じ並び
+    tile_boxes: np.ndarray | None = None
 
 
 @dataclass(frozen=True)
@@ -113,6 +116,55 @@ class FeatureSignature:
     model_id: str
     preprocess_version: int
     params: str = ""  # 前処理パラメータ（長辺・重なり・短辺下限）。変わると特徴も分類器も使えない
+    # パッチ格子（パッチつきの構成のときだけ。params にも入っている）。DB に保存せず、比較・表示に使わない。
+    # Trainer が版の metrics.patch_grid に記録するために読む
+    patch_grid: int | None = field(default=None, compare=False, repr=False)
+
+
+# 学習方法（Settings.head、ClassifierArtifact.head）のうち、特別な特徴が要るもの。ml/trainer.py の HEADS・
+# VIEW_KINDS・PATCH_KINDS と一致させる（tests/unit/tc/test_head_selection.py）
+VIEW_HEADS = frozenset({"view_mean", "view_attn", "view_mvt", "view_mvt_xy"})  # 全体＋タイルを統合（タイルが必要）
+BOX_HEADS = frozenset({"view_mvt_xy"})  # タイルの座標も使う
+PATCH_HEADS = frozenset({"patch_mean", "patch_xattn", "patch_xattn2"})  # 全体画像のパッチ格子（タイルは使わない）
+
+
+@dataclass(frozen=True)
+class FeatureNeed:
+    """学習方法が必要とする特徴。既定（FeatureNeed()）は全体＋タイルの特徴だけ。
+
+    patch_grid が None でなければ、全体ビューだけを抽出し CLS とパッチ格子（各軸この数以下に縮める。0 は全パッチ）
+    も保存する別の構成（署名・キャッシュも別）になる。tile_boxes が真なら、タイルの座標を必ず付ける
+    （古いキャッシュには画像の大きさがないので、画像のヘッダーを読んで補う）。
+    """
+
+    patch_grid: int | None = None
+    tile_boxes: bool = False
+
+
+@dataclass(frozen=True)
+class TrainPlan:
+    """学習の開始時に1回だけ読む設定（学習方法、タイル、パッチ格子）。抽出・署名・学習で同じ値を使う。"""
+
+    head: str
+    train_with_tiles: bool
+    patch_grid: int = 16  # パッチ特徴の方法だけが使う
+
+    @property
+    def need(self) -> FeatureNeed:
+        return FeatureNeed(
+            patch_grid=self.patch_grid if self.head in PATCH_HEADS else None,
+            tile_boxes=self.head in BOX_HEADS and self.train_with_tiles,
+        )
+
+
+def bundle_need(metrics: Mapping[str, Any]) -> FeatureNeed | None:
+    """版の推論に要る特徴（ModelBundle.metrics の head・train_with_tiles・patch_grid から決める。model.joblib を
+    読まない）。パッチ格子の記録がないパッチ特徴の版は None（分からない）。"""
+    h = metrics.get("head") or "logreg"
+    if h in PATCH_HEADS:
+        grid = metrics.get("patch_grid")
+        return None if grid is None else FeatureNeed(patch_grid=int(grid))
+    return FeatureNeed(tile_boxes=h in BOX_HEADS and bool(metrics.get("train_with_tiles")))
 
 
 @dataclass(frozen=True)

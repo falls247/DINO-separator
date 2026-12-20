@@ -1,4 +1,8 @@
-"""候補の生成（TC）。成果物の読み込みは版ごとにキャッシュする。"""
+"""候補の生成（TC）。成果物の読み込みは版ごとにキャッシュする。
+
+画像単位の確率を出すヘッド（`ClassifierArtifact.image_head()`）も成果物と一緒にキャッシュする（torch のヘッドを
+画像ごとに組み直さない）。座標・パッチが要る版の特徴は、分類ジョブが版の要る特徴（bundle_need）で取って渡す。
+"""
 
 from __future__ import annotations
 
@@ -18,10 +22,11 @@ from app.contracts.types import (
     Prediction,
     PredictionDetail,
 )
-from app.ml.heads import PROVIDED_FEATURES, HeadInput, combine_rows, detect_mixed
+from app.ml.heads import PROVIDED_FEATURES, ClassifierHead, combine_rows, detect_mixed
 from app.ml.trainer import (
     ARTIFACT_FILE,
     ClassifierArtifact,
+    head_input,
     rank_destinations,
     rank_flat,
     to_targets,
@@ -36,10 +41,23 @@ class SklearnPredictor:
 
     def __init__(self, settings: Settings) -> None:
         self._s = settings
-        self._cache: OrderedDict[tuple[int, Path], tuple[float, ClassifierArtifact, np.ndarray]] = (
-            OrderedDict()
-        )
+        self._cache: OrderedDict[
+            tuple[int, Path], tuple[float, ClassifierArtifact, np.ndarray, list[ClassifierHead]]
+        ] = OrderedDict()
         self._lock = threading.Lock()
+
+    def _image_head(self, bundle: ModelBundle, art: ClassifierArtifact) -> ClassifierHead:
+        """版のヘッド（成果物と同じキャッシュの項目に持つ）。最初に呼んだときに作る。"""
+        with self._lock:
+            hit = self._cache.get((bundle.version, bundle.artifact_dir))
+            if hit is not None and hit[1] is art and hit[3]:
+                return hit[3][0]
+        head = art.image_head()  # 未知の種別・不完全な成果物は MODEL_NOT_READY
+        with self._lock:
+            hit = self._cache.get((bundle.version, bundle.artifact_dir))
+            if hit is not None and hit[1] is art and not hit[3]:
+                hit[3].append(head)
+        return head
 
     def _load(self, bundle: ModelBundle) -> tuple[ClassifierArtifact, np.ndarray]:
         path = bundle.artifact_dir / ARTIFACT_FILE
@@ -56,7 +74,7 @@ class SklearnPredictor:
         art: ClassifierArtifact = joblib.load(path)
         ref = art.ref32()
         with self._lock:
-            self._cache[key] = (mtime, art, ref)
+            self._cache[key] = (mtime, art, ref, [])
             while len(self._cache) > CACHE_SIZE:
                 self._cache.popitem(last=False)
         return art, ref
@@ -78,10 +96,15 @@ class SklearnPredictor:
         # 項目のない古い版は logreg（2段階判定。ClassifierArtifact の既定値）
         view_pt: np.ndarray | None  # タイル別の分類対象の確率。None なら混在を判定しない
         if art.head != "logreg":  # 未知の種別は image_head が MODEL_NOT_READY にする
-            head = art.image_head()
+            head = self._image_head(bundle, art)
             if art.classes is None or art.class_target is None:
                 raise AppError("MODEL_NOT_READY", "model artifact is incomplete")
-            out = head.predict_images([HeadInput(g[0], tiles)], gw, bool(art.train_with_tiles))[0]
+            with_tiles = bool(art.train_with_tiles)
+            feats = ImageFeatures(
+                g[0], tiles, cls_vec=features.cls_vec, patches=features.patches, tile_boxes=features.tile_boxes
+            )
+            inp = head_input(art.head, with_tiles, feats, f"model version {bundle.version}")
+            out = head.predict_images([inp], gw, with_tiles)[0]
             pc = out.image_proba
             p1 = to_targets(pc, art.class_target, len(art.targets))
             view_pt = (

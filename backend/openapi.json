@@ -2538,6 +2538,88 @@
         }
       }
     },
+    "/api/train/heads": {
+      "get": {
+        "tags": [
+          "train"
+        ],
+        "summary": "Read Train Heads",
+        "description": "学習方法ごとの、学習を始められるか（理由つき）。GPU・torch の有無とパッチの容量の目安。",
+        "operationId": "read_train_heads",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrainHeads"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "入力が不正、またはパスが範囲外",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "対象が存在しない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "状態が合わない（MODEL_NOT_READY、UNKNOWN_DEST_NOT_SET、UNDO_NOT_POSSIBLE）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "ファイルが大きすぎる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "入力検証エラー（VALIDATION_ERROR）、学習データ不足（NOT_ENOUGH_DATA）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "想定外のエラー",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/classify": {
       "post": {
         "tags": [
@@ -2799,10 +2881,24 @@
             "type": "string",
             "enum": [
               "mlp",
-              "logreg"
+              "logreg",
+              "view_mean",
+              "view_attn",
+              "view_mvt",
+              "view_mvt_xy",
+              "patch_mean",
+              "patch_xattn",
+              "patch_xattn2"
             ],
             "title": "Head",
             "default": "mlp"
+          },
+          "patch_grid": {
+            "type": "integer",
+            "maximum": 32.0,
+            "minimum": 1.0,
+            "title": "Patch Grid",
+            "default": 16
           }
         },
         "type": "object",
@@ -3145,6 +3241,46 @@
           "model_id"
         ],
         "title": "ExtractorSettings"
+      },
+      "HeadStatus": {
+        "properties": {
+          "head": {
+            "type": "string",
+            "enum": [
+              "mlp",
+              "logreg",
+              "view_mean",
+              "view_attn",
+              "view_mvt",
+              "view_mvt_xy",
+              "patch_mean",
+              "patch_xattn",
+              "patch_xattn2"
+            ],
+            "title": "Head"
+          },
+          "available": {
+            "type": "boolean",
+            "title": "Available"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "head",
+          "available"
+        ],
+        "title": "HeadStatus"
       },
       "InboxCounts": {
         "properties": {
@@ -3876,6 +4012,17 @@
             ],
             "title": "Train With Tiles"
           },
+          "patch_grid": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Patch Grid"
+          },
           "active": {
             "type": "boolean",
             "title": "Active"
@@ -3988,6 +4135,17 @@
               }
             ],
             "title": "Train With Tiles"
+          },
+          "patch_grid": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Patch Grid"
           },
           "active": {
             "type": "boolean",
@@ -4428,6 +4586,49 @@
         ],
         "title": "TileTargetOut"
       },
+      "TrainHeads": {
+        "properties": {
+          "heads": {
+            "items": {
+              "$ref": "#/components/schemas/HeadStatus"
+            },
+            "type": "array",
+            "title": "Heads"
+          },
+          "torch_available": {
+            "type": "boolean",
+            "title": "Torch Available"
+          },
+          "gpu_available": {
+            "type": "boolean",
+            "title": "Gpu Available"
+          },
+          "patch_channels": {
+            "type": "integer",
+            "title": "Patch Channels"
+          },
+          "free_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Free Bytes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "heads",
+          "torch_available",
+          "gpu_available",
+          "patch_channels"
+        ],
+        "title": "TrainHeads",
+        "description": "学習方法ごとの、学習を始められるか（`GET /api/train/heads`）。`POST /api/train` も同じ検査で拒否する。"
+      },
       "TrainMetrics": {
         "properties": {
           "head": {
@@ -4462,6 +4663,17 @@
               }
             ],
             "title": "Train With Tiles"
+          },
+          "patch_grid": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Patch Grid"
           },
           "n_samples": {
             "type": "integer",

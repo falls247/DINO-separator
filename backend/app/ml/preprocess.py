@@ -82,6 +82,23 @@ def tile_boxes(w: int, h: int, overlap: float, min_short_side: int) -> list[Box]
     return [(x0, y0, x1, y1) for (y0, y1) in ys for (x0, x1) in xs]
 
 
+def normalized_boxes(w: int, h: int, overlap: float, min_short_side: int) -> np.ndarray:
+    """tile_boxes と同じ格子を (T, 4) の [0, 1] 座標（x0, y0, x1, y1 を幅・高さで割る）で返す。タイルなしは (0, 4)。"""
+    boxes = tile_boxes(w, h, overlap, min_short_side)
+    if not boxes:
+        return np.zeros((0, 4), np.float32)
+    return (np.asarray(boxes, dtype=np.float32) / np.array([w, h, w, h], dtype=np.float32)).astype(np.float32)
+
+
+def oriented_size(path: Path) -> tuple[int, int]:
+    """EXIF 回転を反映した後の（幅, 高さ）。ヘッダーだけ読む（load_image の img.size と同じ値）。"""
+    with Image.open(path) as im:
+        w, h = im.size
+        if im.getexif().get(0x0112) in (5, 6, 7, 8):  # exif_transpose で縦横が入れ替わる向き
+            w, h = h, w
+    return int(w), int(h)
+
+
 def to_array(
     img: Image.Image,
     size: tuple[int, int],

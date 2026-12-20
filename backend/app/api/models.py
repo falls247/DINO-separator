@@ -34,6 +34,7 @@ def _summary_fields(store: ModelStore, b: ModelBundle) -> dict[str, object]:
         "top3_accuracy": b.metrics.get("top3_accuracy"),
         "head": b.metrics.get("head"),
         "train_with_tiles": b.metrics.get("train_with_tiles"),
+        "patch_grid": b.metrics.get("patch_grid"),
         "active": current is not None and current.version == b.version,
         "usable": usable,
         "unusable_reason": reason,

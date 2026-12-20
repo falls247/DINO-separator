@@ -25,12 +25,13 @@ JobKindName = Literal["train", "classify"]
 JobStateName = Literal["queued", "running", "succeeded", "failed"]
 JobPhaseName = Literal["scan", "extract", "fit", "evaluate", "predict"]
 Stage2Method = Literal["logreg", "knn", "none", "mlp"]
-HeadName = Literal["mlp", "logreg"]  # 学習方法。mlp：全振り分け先の一括判定（ニューラルネット）、logreg：分類対象→振り分け先の2段階判定（ロジスティック回帰）
-# 版に記録される学習方法。HeadName に、設定からは選べない比較実験用のヘッド（eval_configs で学習）を足したもの。
-# view_*：タイル統合ヘッド（Issue #20）、patch_*：パッチ特徴のヘッド（Issue #21）
-HeadKind = Literal[
+# 学習方法（ADR-012、ADR-013）。mlp：全振り分け先の一括判定（ニューラルネット。既定）、logreg：分類対象→振り分け先の
+# 2段階判定（ロジスティック回帰）、view_*：全体とタイルをまとめて判定（タイル統合ヘッド）、patch_*：全体画像の
+# パッチ格子で判定（パッチ特徴のヘッド。パッチを別に保存する）
+HeadName = Literal[
     "mlp", "logreg", "view_mean", "view_attn", "view_mvt", "view_mvt_xy", "patch_mean", "patch_xattn", "patch_xattn2"
 ]
+HeadKind = HeadName  # 版に記録される学習方法（設定で選べるものと同じ）
 
 
 class ErrorResponse(BaseModel):
@@ -60,6 +61,9 @@ class ClassifierSettings(BaseModel):
     global_weight: float = Field(0.5, ge=0, le=1)
     mixed_confidence: float = Field(0.7, ge=0, le=1)
     head: HeadName = "mlp"  # 学習方法。学習画面の選択欄で変える
+    # パッチ特徴の学習方法（patch_*）で保存するパッチ格子（各軸この数以下に縮める）。全パッチ（0）は容量が大きい
+    # （長辺 768 で 1 枚約 4.5 MiB）ので設定からは選ばせない
+    patch_grid: int = Field(16, ge=1, le=32)
 
 
 class ExtractorSettings(BaseModel):
@@ -341,9 +345,27 @@ class TrainSummary(BaseModel):
     n_destinations: int
     n_images: int
     n_new_since_last: int
-    n_uncached: int
+    n_uncached: int  # 選択中の学習方法が使う特徴（パッチ特徴の方法ならパッチつき）が未計算の画像の数
     last_model_version: int | None = None
     warnings: list[TrainWarning] = Field(default_factory=list)
+
+
+class HeadStatus(BaseModel):
+    head: HeadName
+    available: bool  # 今の環境・設定で学習を始められる
+    reason: str | None = None  # 始められない理由（画面にそのまま出す）
+
+
+class TrainHeads(BaseModel):
+    """学習方法ごとの、学習を始められるか（`GET /api/train/heads`）。`POST /api/train` も同じ検査で拒否する。"""
+
+    heads: list[HeadStatus]
+    torch_available: bool  # torch を import できる（一括判定・タイル統合・パッチ特徴の学習に必要）
+    gpu_available: bool  # CUDA の GPU を使える（なければ CPU で学習する。遅い）
+    # パッチ格子の容量の目安：1 枚あたり patch_grid² × patch_channels × 2 バイト（float16）。短い軸は格子より
+    # 小さくなるので上限の見積もり
+    patch_channels: int
+    free_bytes: int | None = None  # data_dir の空き容量。取れなければ None
 
 
 class ClassifyRequest(BaseModel):
@@ -400,6 +422,8 @@ class TrainMetrics(BaseModel):
     head: HeadKind | None = None  # この版の学習方法。項目のない古い版は None（2段階判定で学習したもの）
     # タイルも学習に入れたか（学習開始時の classifier.train_with_tiles）。項目のない古い版は None
     train_with_tiles: bool | None = None
+    # パッチ特徴の版だけ：特徴のパッチ格子（分類でも同じ格子で抽出する）。それ以外と古い版は None
+    patch_grid: int | None = None
     n_samples: int
     n_targets: int
     n_destinations: int
@@ -423,6 +447,7 @@ class ModelSummary(BaseModel):
     top3_accuracy: float | None = None
     head: HeadKind | None = None  # 学習方法。古い版は None（2段階判定で学習したもの）
     train_with_tiles: bool | None = None  # タイルも学習に入れたか。古い版は None（不明）
+    patch_grid: int | None = None  # パッチ特徴の版のパッチ格子。それ以外は None
     active: bool
     usable: bool
     unusable_reason: str | None = None

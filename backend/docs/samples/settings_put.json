@@ -18,7 +18,8 @@
       "train_with_tiles": false,
       "global_weight": 0.5,
       "mixed_confidence": 0.7,
-      "head": "logreg"
+      "head": "logreg",
+      "patch_grid": 16
     },
     "extractor": {
       "model_id": "facebook/dinov3-vitl16-pretrain-lvd1689m",

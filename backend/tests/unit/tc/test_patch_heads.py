@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from dataclasses import replace
 from pathlib import Path
 
 import joblib
@@ -114,14 +115,16 @@ def _patch_data(tmp_path: Path) -> tuple[list[TrainingSample], dict[str, ImageFe
 
 
 @pytest.mark.parametrize("kind", ["patch_xattn", "patch_mean"])
-def test_fit_round_trip_and_production_predictor_refuses(kind: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """学習 → 成果物。種別・設定・更新回数が残り、既定の特徴ストア向けの SklearnPredictor では MODEL_NOT_READY。"""
+def test_fit_round_trip_and_predictor_needs_patches(kind: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """学習 → 成果物。種別・設定・更新回数・パッチ格子が残り、SklearnPredictor はパッチつきの特徴で分類できる。
+    パッチのない特徴（既定の構成の特徴）では MODEL_NOT_READY。"""
     monkeypatch.setattr(ph, "EPOCHS", 60)
     monkeypatch.setattr(ph, "MIN_STEPS", 60)
     settings = FakeSettings(tmp_path)
     settings.head, settings.train_with_tiles = kind, False
     samples, feats = _patch_data(tmp_path)
-    bundle = SklearnTrainer(settings).fit(samples, feats, SIG)
+    sig = replace(SIG, params=f"{SIG.params}:patch=8:f16", patch_grid=8)  # パッチつきの構成の署名
+    bundle = SklearnTrainer(settings).fit(samples, feats, sig)
     m = TrainMetrics.model_validate(bundle.metrics)
     assert m.head == kind and m.train_with_tiles is False
     art = joblib.load(bundle.artifact_dir / "model.joblib")
@@ -131,8 +134,16 @@ def test_fit_round_trip_and_production_predictor_refuses(kind: str, tmp_path: Pa
     assert art.head_config["train_steps"] == ph.train_steps(len(art.ref))
     if kind == "patch_xattn":  # 位置の決まらない 1 セルの手がかりを拾える
         assert m.accuracy > 0.8
+    assert m.patch_grid == 8  # 分類も同じ格子で抽出する（bundle_need）
+    predictor = SklearnPredictor(settings)
+    for x in samples[:3]:  # 学習画像はその正解の分類対象に入る
+        pred = predictor.predict(feats[x.ref.sha256], bundle, 3)
+        if kind == "patch_xattn":
+            assert pred.candidates[0].target == x.target
+        assert pred.detail is not None and pred.detail.tile_targets == []  # 混在の疑いを判定しない
+    f = next(iter(feats.values()))
     with pytest.raises(AppError) as e:
-        SklearnPredictor(settings).predict(next(iter(feats.values())), bundle, 3)
+        predictor.predict(ImageFeatures(f.global_vec, f.tile_vecs), bundle, 3)
     assert e.value.code == "MODEL_NOT_READY"
 
 

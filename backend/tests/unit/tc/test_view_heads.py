@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pickle
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import get_args
 
@@ -229,9 +230,17 @@ def test_coordinate_head_trains_with_real_tile_layout(tmp_path: Path, small_trai
     art = joblib.load(bundle.artifact_dir / "model.joblib")
     assert art.feature_format == vh.FEATURES_GLOBAL_TILES_BOXES and art.view.coords
     assert TrainMetrics.model_validate(bundle.metrics).accuracy > 0.8
-    with pytest.raises(AppError) as e:  # 特徴ストアは座標を渡せない
+    with pytest.raises(AppError) as e:  # 座標のない特徴では分類しない
         SklearnPredictor(settings).predict(next(iter(feats.values())), bundle, 3)
     assert e.value.code == "MODEL_NOT_READY"
+    # 特徴ストアが付ける座標（ImageFeatures.tile_boxes）があれば分類でき、学習画像は正解の分類対象に入る
+    hits = 0
+    for x in samples:
+        f = feats[x.ref.sha256]
+        boxes = vh.normalized_tile_boxes(x.ref.abs_path, settings.tile_overlap, settings.min_short_side)
+        pred = SklearnPredictor(settings).predict(replace(f, tile_boxes=boxes), bundle, 3)
+        hits += int(pred.candidates[0].target == x.target)
+    assert hits / len(samples) > 0.8
     first = samples[0].ref.sha256
     feats[first] = ImageFeatures(feats[first].global_vec, np.zeros((3, D), np.float32))
     with pytest.raises(AppError) as e2:

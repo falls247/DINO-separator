@@ -1,4 +1,5 @@
-"""パッチ格子つきの特徴（Issue #21）：プーリングの規則、キャッシュの分離・メモリマップでの読み込み・掃除。torch 不要。"""
+"""パッチ格子つきの特徴（Issue #21）：プーリングの規則、キャッシュの分離・メモリマップでの読み込み・掃除。
+学習方法ごとの構成の切り替え（need）と、タイルの座標（ADR-013）。torch 不要。"""
 
 from __future__ import annotations
 
@@ -8,9 +9,10 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from app.contracts.types import ImageRef
+from app.contracts.types import FeatureNeed, ImageRef
 from app.fakes.settings import FakeSettings
 from app.ml.features import CachedFeatureStore, patches_path, pool_grid, prune
+from app.ml.preprocess import normalized_boxes
 from app.pipeline.fake_extractor import FAKE_MODEL_ID, ColorExtractor
 from app.store.db import Database
 
@@ -106,3 +108,86 @@ def test_prune_keeps_current_patch_files_and_removes_stale(tmp_path: Path) -> No
     assert npz.is_file() and patches_path(npz).is_file()  # 使用中のモデルのパッチは消さない
     removed = prune(store._db, data_dir, "other-model")
     assert not npz.exists() and not patches_path(npz).exists() and removed["files"] == 2
+
+
+def _lib(tmp_path: Path) -> list[ImageRef]:
+    lib = tmp_path / "lib"
+    lib.mkdir(exist_ok=True)
+    rng = np.random.default_rng(2)
+    refs = []
+    for name, size in [("wide", (1000, 500)), ("tall", (480, 900)), ("small", (100, 60))]:
+        p = lib / f"{name}.png"
+        Image.fromarray(rng.integers(0, 255, (size[1], size[0], 3), dtype=np.uint8)).save(p)
+        refs.append(ImageRef(name.ljust(64, "0"), p))
+    return refs
+
+
+def test_default_store_keeps_signature_and_routes_patch_need_to_separate_cache(tmp_path: Path) -> None:
+    """既定の構成（学習方法 mlp）は署名・キャッシュを変えず、パッチを書かない。need でパッチ格子を指定すると、
+    抽出器を共有した別の構成（署名・キャッシュも別）で取る（ADR-013）。"""
+    ex = ColorExtractor()
+    store = _store(tmp_path, None, ex)
+    refs = _lib(tmp_path)
+    s = store._settings
+    assert store.signature().params == f"{s.long_side}:{s.tile_overlap}:{s.min_short_side}"
+    assert store.signature(FeatureNeed()) == store.signature() and store.signature().patch_grid is None
+
+    base = store.get_or_compute(refs)
+    assert not list((s.data_dir / "features").rglob("*.patches.npy"))  # 既定ではパッチを保存しない
+    assert all(f.patches is None and f.cls_vec is None for f in base.features.values())
+    # 画像の大きさを保存し、タイルの座標を付ける（preprocess と同じ格子）
+    for ref in refs:
+        f = base.features[ref.sha256]
+        w, h = Image.open(ref.abs_path).size
+        assert f.tile_boxes is not None
+        assert np.allclose(f.tile_boxes, normalized_boxes(w, h, s.tile_overlap, s.min_short_side))
+
+    need = FeatureNeed(patch_grid=8)
+    sig = store.signature(need)
+    assert sig.params.endswith(":patch=8:f16") and sig.patch_grid == 8 and sig != store.signature()
+    assert not any(store.has(r.sha256, need) for r in refs) and all(store.has(r.sha256) for r in refs)
+    calls = ex.embedded_images
+    res = store.get_or_compute(refs, need=need)
+    assert ex.embedded_images - calls == len(refs)  # 全体ビューだけを、同じ抽出器で抽出する
+    for ref in refs:
+        f = res.features[ref.sha256]
+        assert f.patches is not None and f.cls_vec is not None and len(f.tile_vecs) == 0
+        assert max(f.patches.shape[:2]) <= 8
+        assert np.allclose(f.global_vec, base.features[ref.sha256].global_vec, atol=1e-6)
+    assert len(list((s.data_dir / "features").rglob("*.patches.npy"))) == len(refs)
+    # 2 回目はどちらの構成も計算しない
+    calls = ex.embedded_images
+    store.get_or_compute(refs)
+    store.get_or_compute(refs, need=need)
+    assert ex.embedded_images == calls
+
+
+def test_old_cache_without_image_size_gets_boxes_from_header_without_reextracting(tmp_path: Path) -> None:
+    """座標が要る学習方法（view_mvt_xy）では、大きさのない古いキャッシュにヘッダーから座標を補い、npz に書き足す。"""
+    ex = ColorExtractor()
+    store = _store(tmp_path, None, ex)
+    refs = _lib(tmp_path)
+    store.get_or_compute(refs)
+    for ref in refs:  # 古い版のキャッシュ（image_size なし）に戻す
+        path = store._lookup(ref.sha256)
+        assert path is not None
+        with np.load(path) as z:
+            arrays = {k: z[k] for k in z.files if k != "image_size"}
+        np.savez(path, **arrays)
+    old = store.get_or_compute(refs)
+    assert all(f.tile_boxes is None for f in old.features.values())  # 要らなければヘッダーを読まない
+    calls = ex.embedded_images
+    res = store.get_or_compute(refs, need=FeatureNeed(tile_boxes=True))
+    assert ex.embedded_images == calls and not res.failures
+    assert all(f.tile_boxes is not None and len(f.tile_boxes) == len(f.tile_vecs) for f in res.features.values())
+    assert all(f.tile_boxes is not None for f in store.get_or_compute(refs).features.values())  # 書き足した
+    # 画像が消えていて大きさを読めなければ、その画像は失敗に数える（他の画像は残る）
+    for ref in refs:
+        path = store._lookup(ref.sha256)
+        assert path is not None
+        with np.load(path) as z:
+            arrays = {k: z[k] for k in z.files if k != "image_size"}
+        np.savez(path, **arrays)
+    refs[0].abs_path.unlink()
+    res = store.get_or_compute(refs, need=FeatureNeed(tile_boxes=True))
+    assert set(res.failures) == {refs[0].sha256} and len(res.features) == len(refs) - 1

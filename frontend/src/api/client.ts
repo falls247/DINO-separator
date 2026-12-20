@@ -11,6 +11,7 @@ import type {
   Operation,
   SettingsBody,
   SettingsResponse,
+  TrainHeads,
   TrainSummary,
   UndoResponse,
   UploadResult,
@@ -102,6 +103,7 @@ export const api = {
     request<{ path: string; created: boolean }>('POST', '/api/library/folders', { parent, name }),
 
   getTrainSummary: () => request<TrainSummary>('GET', '/api/train/summary'),
+  getTrainHeads: () => request<TrainHeads>('GET', '/api/train/heads'),
   startTrain: () => request<{ job_id: string }>('POST', '/api/train'),
   listModels: () => request<ModelSummary[]>('GET', '/api/models'),
   getModel: (version: number) => request<ModelDetail>('GET', `/api/models/${version}`),

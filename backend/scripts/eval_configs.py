@@ -70,13 +70,16 @@ from app.fakes.settings import FakeSettings
 from app.ml import trainer as trainer_mod
 from app.ml.extractor import DEFAULT_OUTPUT, OUTPUT_MODES, DinoExtractor, Extractor
 from app.ml.features import CachedFeatureStore
-from app.ml.heads import PROVIDED_FEATURES, HeadInput
+from app.ml.heads import FEATURES_GLOBAL_TILES, HeadInput
 from app.ml.patch_heads import PATCH_KINDS
 from app.ml.predictor import SklearnPredictor
 from app.ml.trainer import ARTIFACT_FILE, CV_RESULTS_FILE, SEED, ClassifierArtifact, SklearnTrainer
 from app.ml.view_heads import VIEW_KINDS, normalized_tile_boxes
 from app.store.db import Database
 
+# SklearnPredictor で --kind と推論時間を測る特徴の形式。座標つき・パッチ特徴のヘッドは、評価用の特徴に座標が
+# ないことがある（古いキャッシュ）ので、ヘッドを直接呼んで推論時間だけを測る（本番の分類は特徴ストアが補う）
+PREDICTOR_FORMATS = frozenset({FEATURES_GLOBAL_TILES})
 EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"}
 REPO_ROOT = Path(__file__).resolve().parents[2]
 # 設定の JSON で上書きできる FakeSettings の属性
@@ -365,8 +368,8 @@ class Evaluator:
 
             predictor = SklearnPredictor(s)
             row.infer_ms = infer_ms(predictor, bundle, art, samples, feats, s)
-            if art.required_features() not in PROVIDED_FEATURES:
-                return row  # 座標つき・パッチ特徴のヘッドは SklearnPredictor で分類できない（--kind は空欄）
+            if art.required_features() not in PREDICTOR_FORMATS:
+                return row  # 座標つき・パッチ特徴のヘッドは --kind を測らない（空欄）
             train_shas = {x.ref.sha256 for x in samples}
             for kname, ks in kinds.items():
                 hits = total = 0
@@ -433,7 +436,7 @@ def infer_ms(
     xs = [x for x in samples if x.ref.sha256 in feats][:INFER_IMAGES]
     if not xs:
         return None
-    if art.required_features() in PROVIDED_FEATURES:
+    if art.required_features() in PREDICTOR_FORMATS:
         predictor.predict(feats[xs[0].ref.sha256], bundle, 3)  # 成果物の読み込みを計測に入れない
         t0 = time.perf_counter()
         for x in xs:

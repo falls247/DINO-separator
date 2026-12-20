@@ -3,10 +3,12 @@
 
 - 学習方法は Settings.head で選ぶ（ADR-012）
   - "mlp"：振り分け先を直接分類する MLP（`mlp_head.py`）。分類対象の確率は振り分け先の確率の和
-  - "view_*"：全体とタイルを画像1枚の入力として統合するヘッド（`view_heads.py`、Issue #20 の比較実験。
-    設定画面からは選べない）。評価の流れは MLP と同じ `_fit_flat`
-  - "patch_*"：全体画像の CLS とパッチ格子を使うヘッド（`patch_heads.py`、Issue #21 の比較実験。パッチつきの特徴
-    ストアの特徴が必要で、設定画面からは選べない）。評価の流れは `_fit_flat`
+  - "view_*"：全体とタイルを画像1枚の入力として統合するヘッド（`view_heads.py`、Issue #20）。評価の流れは MLP と
+    同じ `_fit_flat`
+  - "patch_*"：全体画像の CLS とパッチ格子を使うヘッド（`patch_heads.py`、Issue #21。パッチつきの特徴が必要）。
+    評価の流れは `_fit_flat`
+  - どれも学習画面で選べる（ADR-013）。学習できるかの事前の検査は `head_unavailable`（環境）と
+    pipeline の `train_problem`（タイルとの組み合わせ）
   - "logreg"：第1段は分類対象のロジスティック回帰、第2段は分類対象ごとの振り分け先（logreg / knn / none）
 - 成果物は `ClassifierArtifact` を joblib で `model.joblib` に保存する。Predictor も同じクラスを使う
 - 評価は層化 K 分割 CV（画像単位。タイルは親画像と同じ分割に入れ、漏れを防ぐ）
@@ -24,7 +26,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import joblib
 import numpy as np
@@ -43,6 +45,7 @@ from app.contracts.types import (
     ModelBundle,
     ProgressFn,
     TrainingSample,
+    TrainPlan,
 )
 from app.ml.heads import (
     FEATURES_GLOBAL_TILES,
@@ -97,6 +100,65 @@ LOTO_GROUPS = 5  # MLP の分類対象抜き検証で、分類対象を分ける
 BLAS_THREADS = max(1, min(4, os.cpu_count() or 1))  # 多すぎると lbfgs が遅くなる（実測）
 RANK_TARGETS = 3  # 振り分け先の候補を作るとき、第2段を適用する分類対象の数の下限
 HEADS = ("mlp", "logreg", *VIEW_KINDS, *PATCH_KINDS)
+# 推論にも torch を使う学習方法（Transformer 系。mlp・view_mean・view_attn の推論は numpy だけ）
+TORCH_INFERENCE_HEADS = frozenset({"view_mvt", "view_mvt_xy", *PATCH_KINDS})
+_GPU: list[bool] = []  # gpu_available の結果（torch の import は重いので1回だけ）
+
+
+def gpu_available() -> bool:
+    if not _GPU:
+        ok = False
+        if torch_available():
+            try:
+                import torch
+
+                ok = bool(torch.cuda.is_available())
+            except Exception:  # noqa: BLE001 - 壊れた torch は「GPU なし」と表示する
+                ok = False
+        _GPU.append(ok)
+    return _GPU[0]
+
+
+def head_input(kind: str, use_tiles: bool, f: ImageFeatures, where: object = "") -> HeadInput:
+    """推論（SklearnPredictor）で、特徴 1 枚分のヘッドの入力を作る。足りない特徴は MODEL_NOT_READY。
+
+    学習は `SklearnTrainer._head_inputs` が同じ形の入力を作る（足りなければ JOB_FAILED。座標がなければ画像の
+    ヘッダーから作る）。入力の形を変えたら両方を直す。
+
+    パッチ特徴のヘッドは CLS と全体画像のパッチ列 (h * w, H)、座標つき（view_mvt_xy でタイルあり）は座標を足す。
+    """
+    if kind in PATCH_KINDS:
+        if f.cls_vec is None or f.patches is None:
+            raise AppError("MODEL_NOT_READY", f"patch features are required for {kind}: {where}")
+        return HeadInput(f.global_vec, f.tile_vecs, patches=[_flat(f.patches)], cls_vec=f.cls_vec)
+    if kind in VIEW_KINDS and VIEW_KINDS[kind][1] and use_tiles:
+        if f.tile_boxes is None:
+            raise AppError("MODEL_NOT_READY", f"tile coordinates are required for {kind}: {where}")
+        return HeadInput(f.global_vec, f.tile_vecs, f.tile_boxes)
+    return HeadInput(f.global_vec, f.tile_vecs)
+
+
+class _PlanSettings:
+    """Settings のうち、学習の開始時に読んだ値（TrainPlan）だけを差し替える。"""
+
+    def __init__(self, inner: Settings, plan: TrainPlan) -> None:
+        self._inner = inner
+        self._plan = plan
+
+    @property
+    def head(self) -> str:
+        return self._plan.head
+
+    @property
+    def train_with_tiles(self) -> bool:
+        return self._plan.train_with_tiles
+
+    @property
+    def patch_grid(self) -> int:
+        return self._plan.patch_grid
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
 
 
 # --------------------------------------------------------------------------- model
@@ -303,7 +365,7 @@ def _percentile(values: np.ndarray, q: float, default: float) -> float:
 class _Image:
     """学習に使う1画像。"""
 
-    __slots__ = ("abs_path", "cls", "dest", "g", "idx", "patches", "sha", "target", "tiles")
+    __slots__ = ("abs_path", "boxes", "cls", "dest", "g", "idx", "patches", "sha", "target", "tiles")
 
     def __init__(self, idx: int, s: TrainingSample, f: ImageFeatures) -> None:
         self.idx = idx
@@ -318,6 +380,7 @@ class _Image:
         )
         self.cls = f.cls_vec  # パッチつきの特徴ストアの特徴だけが持つ。patches はメモリマップのまま持つ（コピーしない）
         self.patches = f.patches
+        self.boxes = f.tile_boxes  # 特徴ストアが画像の大きさを知っていればタイルの座標
 
     def rows(self) -> np.ndarray:
         return np.vstack([self.g[None, :], self.tiles]) if len(self.tiles) else self.g[None, :]
@@ -403,6 +466,9 @@ class SklearnTrainer:
         s = self._s
         out = []
         for im in images:
+            if im.boxes is not None and len(im.boxes) == len(im.tiles):  # 特徴ストアが付けた座標
+                out.append(HeadInput(im.g, im.tiles, im.boxes))
+                continue
             try:
                 boxes = normalized_tile_boxes(im.abs_path, float(s.tile_overlap), int(s.min_short_side))
             except OSError as e:
@@ -448,24 +514,46 @@ class SklearnTrainer:
         )
 
     # ---- public
+    def plan(self) -> TrainPlan:
+        s = self._s
+        return TrainPlan(
+            head=str(s.head),
+            train_with_tiles=bool(s.train_with_tiles),
+            patch_grid=int(getattr(s, "patch_grid", 16)),
+        )
+
+    def head_unavailable(self, head: str) -> str | None:
+        if head not in HEADS:
+            return f"未知の学習方法: {head}"
+        if head != "logreg" and not torch_available():
+            # 黙ってロジスティック回帰に切り替えない（同じ設定で結果が変わるのを避ける）
+            return (
+                "この学習方法には torch が必要（`uv sync` で依存グループ ml を入れるか、"
+                "学習方法を「2段階判定（ロジスティック回帰）」に変える）"
+            )
+        return None
+
+    def gpu_available(self) -> bool:
+        return gpu_available()
+
     def fit(
         self,
         samples: Sequence[TrainingSample],
         features: Mapping[str, ImageFeatures],
         signature: FeatureSignature,
         on_progress: ProgressFn | None = None,
+        plan: TrainPlan | None = None,
     ) -> ModelBundle:
+        if plan is not None:  # 開始時に読んだ値で学習する（途中で設定が変わっても混ざらない）
+            return SklearnTrainer(cast(Settings, _PlanSettings(self._s, plan))).fit(
+                samples, features, signature, on_progress
+            )
         head = str(self._s.head)
         if head not in HEADS:
             raise AppError("INTERNAL", f"unknown classifier head: {head!r} (choose from {HEADS})")
-        if head != "logreg" and not torch_available():
-            # 黙ってロジスティック回帰に切り替えない（同じ設定で結果が変わるのを避ける）
-            label = "一括判定（ニューラルネット）" if head == "mlp" else head
-            raise AppError(
-                "JOB_FAILED",
-                f"学習方法「{label}」には torch が必要（`uv sync` で依存グループ ml を入れるか、"
-                "学習画面で学習方法を「2段階判定（ロジスティック回帰）」に変える）",
-            )
+        reason = self.head_unavailable(head)
+        if reason is not None:
+            raise AppError("JOB_FAILED", reason)
         with threadpool_limits(limits=BLAS_THREADS):
             if head != "logreg":
                 return self._fit_flat(samples, features, signature, on_progress, head)
@@ -788,6 +876,8 @@ class SklearnTrainer:
             {
                 "head": artifact.head,
                 "train_with_tiles": artifact.train_with_tiles,
+                # 分類でも同じ格子で抽出する（bundle_need）。特徴ストアの署名が持つ、実際に使った格子
+                "patch_grid": signature.patch_grid if artifact.head in PATCH_KINDS else None,
                 "n_samples": n,
                 "n_targets": len(targets),
                 "n_destinations": len(dest_counts),

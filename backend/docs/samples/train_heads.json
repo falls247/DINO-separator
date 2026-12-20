@@ -1,0 +1,53 @@
+{
+  "heads": [
+    {
+      "head": "mlp",
+      "available": true,
+      "reason": null
+    },
+    {
+      "head": "logreg",
+      "available": true,
+      "reason": null
+    },
+    {
+      "head": "view_mean",
+      "available": false,
+      "reason": "全体とタイルをまとめて判定する方法はタイルが必要。「タイルも学習に使う」をオンにする"
+    },
+    {
+      "head": "view_attn",
+      "available": false,
+      "reason": "全体とタイルをまとめて判定する方法はタイルが必要。「タイルも学習に使う」をオンにする"
+    },
+    {
+      "head": "view_mvt",
+      "available": false,
+      "reason": "全体とタイルをまとめて判定する方法はタイルが必要。「タイルも学習に使う」をオンにする"
+    },
+    {
+      "head": "view_mvt_xy",
+      "available": false,
+      "reason": "全体とタイルをまとめて判定する方法はタイルが必要。「タイルも学習に使う」をオンにする"
+    },
+    {
+      "head": "patch_mean",
+      "available": true,
+      "reason": null
+    },
+    {
+      "head": "patch_xattn",
+      "available": true,
+      "reason": null
+    },
+    {
+      "head": "patch_xattn2",
+      "available": true,
+      "reason": null
+    }
+  ],
+  "torch_available": true,
+  "gpu_available": false,
+  "patch_channels": 64,
+  "free_bytes": 107374182400
+}

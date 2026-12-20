@@ -18,6 +18,7 @@ import type {
   Operation,
   SettingsBody,
   SettingsResponse,
+  TrainHeads,
   TrainMetrics,
   TrainSummary,
   TreeNode,
@@ -82,6 +83,9 @@ const FOLDERS: [string, number][] = [
   ['分類対象E/サブQ', 30],
 ];
 
+type HeadName = NonNullable<SettingsBody['classifier']['head']>;
+const HEAD_NAMES: HeadName[] = ['mlp', 'logreg', 'view_mean', 'view_attn', 'view_mvt', 'view_mvt_xy', 'patch_mean', 'patch_xattn', 'patch_xattn2'];
+
 const DEFAULT_SETTINGS: SettingsBody = {
   paths: { library_root: LIBRARY_ROOT, temp_dir: 'D:/dino-separator/temp', unknown_dest: null, data_dir: './data' },
   training: { excluded: [] },
@@ -95,6 +99,7 @@ const DEFAULT_SETTINGS: SettingsBody = {
     global_weight: 0.5,
     mixed_confidence: 0.7,
     head: 'mlp',
+    patch_grid: 16,
   },
   extractor: { model_id: 'facebook/dinov3-vitl16-pretrain-lvd1689m', model_path: null, long_side: 768, tile_overlap: 0.2, min_short_side: 224, batch_size: 8 },
   upload: { max_size_mb: 50 },
@@ -357,6 +362,7 @@ export class MockDb {
       top3_accuracy: metrics.top3_accuracy,
       head: metrics.head ?? null,
       train_with_tiles: metrics.train_with_tiles ?? null,
+      patch_grid: metrics.patch_grid ?? null,
       active,
       usable: true,
       unusable_reason: null,
@@ -404,6 +410,7 @@ export class MockDb {
     return {
       head,
       train_with_tiles: this.settings.classifier.train_with_tiles ?? false,
+      patch_grid: head.startsWith('patch_') ? (this.settings.classifier.patch_grid ?? 16) : null,
       n_samples: nImages,
       n_targets: targets.length,
       n_destinations: trainable.length,
@@ -511,9 +518,25 @@ export class MockDb {
 
   /* ---------- ジョブ ---------- */
 
+  /** 学習方法ごとの、学習を始められるか（実 API の train_problem と同じ規則。torch・GPU はある扱い）。 */
+  trainHeads(): TrainHeads {
+    const c = this.settings.classifier;
+    const heads = HEAD_NAMES.map((head) => {
+      const reason = head.startsWith('patch_') && c.train_with_tiles
+        ? '画像の細部（パッチ）で判定する方法は全体画像だけを使う。「タイルも学習に使う」を外す'
+        : head.startsWith('view_') && !c.train_with_tiles
+          ? '全体とタイルをまとめて判定する方法はタイルが必要。「タイルも学習に使う」をオンにする'
+          : null;
+      return { head, available: reason == null, reason };
+    });
+    return { heads, torch_available: true, gpu_available: true, patch_channels: 1024, free_bytes: 200 * 1024 ** 3 };
+  }
+
   startTrain(): string {
     const running = [...this.jobs.values()].find((j) => j.kind === 'train' && !j.applied && j.cancelAt == null && Date.now() < j.createdAt + j.durationMs);
     if (running) return running.id;
+    const problem = this.trainHeads().heads.find((h) => h.head === (this.settings.classifier.head ?? 'mlp'));
+    if (problem && !problem.available) throw new MockHttpError(400, 'INVALID_SETTINGS', problem.reason ?? '学習を始められない');
     const s = this.librarySummary();
     if (s.n_targets < 2) throw new MockHttpError(422, 'NOT_ENOUGH_DATA', '学習対象の分類対象が2つ未満');
     return this.addJob('train', null, 6000, s.n_images, Math.max(this.newSinceLast, 1));

@@ -148,7 +148,7 @@ def store_env(
     db = Database(settings.data_dir / "dino.sqlite3")
     db.migrate()
     sig = [SIG]
-    store = SqliteModelStore(settings, db, lambda: sig[0])
+    store = SqliteModelStore(settings, db, lambda need=None: sig[0])
     samples, feats, _ = data
     bundle = SklearnTrainer(settings).fit(samples, feats, SIG)
     yield store, settings, sig, bundle

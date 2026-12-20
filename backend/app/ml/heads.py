@@ -1,7 +1,7 @@
 """分類ヘッドの共通インターフェース（TC）。学習の評価と推論が、同じ「画像1枚の確率」の計算を呼ぶ。
 
-- 入力 `HeadInput`：全体特徴、可変長のタイル特徴。座標・パッチ・有効位置マスク・CLS は任意（今の MLP は使わない。
-  後続のヘッドが使う拡張点で、必要とする特徴の形式は `ClassifierHead.feature_format` で宣言する）
+- 入力 `HeadInput`：全体特徴、可変長のタイル特徴。座標・パッチ・有効位置マスク・CLS は任意（MLP は使わない。
+  座標は view_mvt_xy、パッチと CLS は patch_* が使う。必要とする特徴の形式は `ClassifierHead.feature_format` で宣言する）
 - 出力 `HeadOutput`：画像単位の確率 `image_proba` と、ビュー（タイル）別の確率 `view_proba`。
   `view_proba` が None のヘッドは「混在の疑い」を判定しない（`detect_mixed` が空を返す）
 - 成果物には種別（`ClassifierArtifact.head`）と設定（`head_config`）、特徴の形式（`feature_format`）を保存する
@@ -17,10 +17,13 @@ import numpy as np
 
 from app.ml.mlp_head import MlpHead
 
-# 特徴の形式。ImageFeatures（全体 + タイル）は FEATURES_GLOBAL_TILES。タイル座標つき（view_heads）と
-# パッチつき（patch_heads）は、既定の特徴ストアが渡せないので PROVIDED_FEATURES に入れない
+# 特徴の形式。ImageFeatures（全体 + タイル）は FEATURES_GLOBAL_TILES。タイル座標つき（view_mvt_xy）は
+# FEATURES_GLOBAL_TILES_BOXES、パッチつき（patch_*）は FEATURES_GLOBAL_PATCHES。特徴ストアは版の要る特徴
+# （FeatureNeed）を指定されるとどれも渡せる。推論は、渡された特徴が実際に持っているか（座標・パッチ）も確かめる
 FEATURES_GLOBAL_TILES = "global+tiles"
-PROVIDED_FEATURES = frozenset({FEATURES_GLOBAL_TILES})  # 今の特徴ストアが渡せる形式
+FEATURES_GLOBAL_TILES_BOXES = "global+tiles+boxes"
+FEATURES_GLOBAL_PATCHES = "global+patches"  # CLS と全体画像のパッチ格子
+PROVIDED_FEATURES = frozenset({FEATURES_GLOBAL_TILES, FEATURES_GLOBAL_TILES_BOXES, FEATURES_GLOBAL_PATCHES})
 
 
 @dataclass(frozen=True)

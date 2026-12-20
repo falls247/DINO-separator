@@ -1,4 +1,4 @@
-"""タイル統合ヘッド（TC、Issue #20 の比較実験）。全体ビューとタイルを画像1枚の入力として学習し、画像ごとに1つの確率を出す。
+"""タイル統合ヘッド（TC、Issue #20 で追加。学習画面で選べる。ADR-013）。全体ビューとタイルを画像1枚の入力として学習し、画像ごとに1つの確率を出す。
 
 構成：全体＋0〜8 タイル（各 D 次元）→ 標準化 → 共有の Linear(D→EMBED)＋GELU → 統合 → Linear で分類。統合は次の 3 種類。
 - "mean"：有効なビューの単純平均（学習する重みもビュー間の相互作用もない基準）
@@ -30,11 +30,10 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from PIL import Image
 
 from app.contracts.errors import AppError
-from app.ml.heads import FEATURES_GLOBAL_TILES, HeadInput, HeadOutput
-from app.ml.preprocess import tile_boxes
+from app.ml.heads import FEATURES_GLOBAL_TILES, FEATURES_GLOBAL_TILES_BOXES, HeadInput, HeadOutput
+from app.ml.preprocess import normalized_boxes, oriented_size
 
 log = logging.getLogger(__name__)
 
@@ -45,8 +44,6 @@ VIEW_KINDS: dict[str, tuple[str, bool]] = {
     "view_mvt": ("mvt", False),
     "view_mvt_xy": ("mvt", True),
 }
-# タイル座標つきの特徴の形式。特徴ストアは座標を持たないので、PROVIDED_FEATURES には入れない（推論は MODEL_NOT_READY）
-FEATURES_GLOBAL_TILES_BOXES = "global+tiles+boxes"
 
 EMBED = 256
 ATTN_HIDDEN = 128
@@ -104,15 +101,12 @@ def feature_format(kind: str) -> str:
 
 
 def normalized_tile_boxes(path: Path, tile_overlap: float, min_short_side: int) -> np.ndarray:
-    """preprocess.tile_boxes と同じ格子を (T, 4) の [0, 1] 座標で返す（EXIF 回転後の大きさ。ヘッダーだけ読む）。"""
-    with Image.open(path) as im:
-        w, h = im.size
-        if im.getexif().get(0x0112) in (5, 6, 7, 8):  # exif_transpose で縦横が入れ替わる向き
-            w, h = h, w
-    boxes = tile_boxes(w, h, tile_overlap, min_short_side)
-    if not boxes:
-        return np.zeros((0, 4), np.float32)
-    return (np.asarray(boxes, dtype=np.float32) / np.array([w, h, w, h], dtype=np.float32)).astype(np.float32)
+    """preprocess.tile_boxes と同じ格子を (T, 4) の [0, 1] 座標で返す（EXIF 回転後の大きさ。ヘッダーだけ読む）。
+
+    特徴ストアの特徴に座標（ImageFeatures.tile_boxes）がないときの代わり（評価スクリプトの古いキャッシュなど）。
+    """
+    w, h = oriented_size(path)
+    return normalized_boxes(w, h, tile_overlap, min_short_side)
 
 
 # --------------------------------------------------------------------------- numpy 推論

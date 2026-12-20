@@ -12,6 +12,7 @@ from typing import Protocol
 
 from app.contracts.api_models import SettingsBody, SettingsResponse
 from app.contracts.types import (
+    FeatureNeed,
     FeatureResult,
     FeatureSignature,
     ImageFeatures,
@@ -23,6 +24,7 @@ from app.contracts.types import (
     Prediction,
     ProgressFn,
     TrainingSample,
+    TrainPlan,
 )
 
 
@@ -75,7 +77,14 @@ class Settings(Protocol):
 
     @property
     def head(self) -> str:
-        """学習方法。"mlp"（全振り分け先の一括判定。ニューラルネット）または "logreg"（分類対象→振り分け先の2段階判定。ロジスティック回帰）。"""
+        """学習方法（api_models.HeadName）。"mlp"（全振り分け先の一括判定。ニューラルネット。既定）、"logreg"
+        （分類対象→振り分け先の2段階判定。ロジスティック回帰）、"view_*"（全体とタイルをまとめて判定）、"patch_*"
+        （全体画像のパッチ格子で判定）。"""
+        ...
+
+    @property
+    def patch_grid(self) -> int:
+        """パッチ特徴の学習方法で保存するパッチ格子（各軸この数以下）。"""
         ...
     @property
     def upload_max_bytes(self) -> int: ...
@@ -146,13 +155,21 @@ class FeatureStore(Protocol):
     """特徴の取得とキャッシュ（実装 TB）。
 
     失敗は例外にせず FeatureResult.failures に入れる。キャッシュ済みの画像は再抽出しない。
+    need は学習方法が要る特徴（TrainPlan.need、版なら bundle_need）。None はストアの既定の構成。
+    パッチつき（need.patch_grid）は既定と別の構成で、署名・キャッシュも別。
     """
 
     def get_or_compute(
-        self, refs: Sequence[ImageRef], on_progress: ProgressFn | None = None
+        self,
+        refs: Sequence[ImageRef],
+        on_progress: ProgressFn | None = None,
+        need: FeatureNeed | None = None,
     ) -> FeatureResult: ...
-    def has(self, sha256: str) -> bool: ...
-    def signature(self) -> FeatureSignature: ...
+    def has(self, sha256: str, need: FeatureNeed | None = None) -> bool: ...
+    def signature(self, need: FeatureNeed | None = None) -> FeatureSignature: ...
+    def patch_channels(self) -> int:
+        """パッチ格子の1セルの次元（容量の見積もり用）。分からなければ既定のモデルの値。"""
+        ...
     def release(self) -> None:
         """抽出器のモデルを GPU（VRAM）から外す。次に計算するときに読み直す。ジョブの中止で呼ぶ。"""
         ...
@@ -162,7 +179,20 @@ class Trainer(Protocol):
     """分類器の学習・評価（実装 TC）。
 
     返す bundle は version=0、成果物は data_dir 配下の一時フォルダ。データ不足は AppError(NOT_ENOUGH_DATA)。
+    plan は学習の開始時に `plan()` で読んだ値（学習方法・タイル・パッチ格子）。None なら fit の中で設定を読む。
     """
+
+    def plan(self) -> TrainPlan:
+        """次の学習に使う設定（学習方法・タイル・パッチ格子）。ジョブの投入時に1回だけ呼ぶ。"""
+        ...
+
+    def head_unavailable(self, head: str) -> str | None:
+        """この環境で学習方法 head を学習できない理由（torch がないなど）。学習できるなら None。"""
+        ...
+
+    def gpu_available(self) -> bool:
+        """学習に CUDA の GPU を使えるか（表示用）。"""
+        ...
 
     def fit(
         self,
@@ -170,6 +200,7 @@ class Trainer(Protocol):
         features: Mapping[str, ImageFeatures],
         signature: FeatureSignature,
         on_progress: ProgressFn | None = None,
+        plan: TrainPlan | None = None,
     ) -> ModelBundle: ...
 
 
@@ -177,7 +208,8 @@ class ModelStore(Protocol):
     """学習済みモデルの版管理（実装 TC）。
 
     save は版番号を振って返す（使用中にはしない）。activate は使用中が変わったら True。
-    使用不可の版を activate すると AppError(MODEL_NOT_READY)。
+    使用不可の版を activate すると AppError(MODEL_NOT_READY)。is_usable は、版の学習方法が要る特徴
+    （bundle_need）の現在の署名と比べ、推論に torch が要る版では torch も確かめる。
     """
 
     def save(self, bundle: ModelBundle) -> ModelBundle: ...

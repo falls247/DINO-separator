@@ -114,7 +114,7 @@ def test_artifact_without_new_fields_is_read_like_before(tmp_path: Path) -> None
 
 def test_feature_mismatch_and_unknown_head_are_rejected(tmp_path: Path) -> None:
     with pytest.raises(AppError) as e1:
-        predict_with(tmp_path, mlp_artifact(feature_format="global+patches"))
+        predict_with(tmp_path, mlp_artifact(feature_format="global+unknown"))
     assert e1.value.code == "MODEL_NOT_READY"
     (tmp_path / "art").rename(tmp_path / "art1")
     with pytest.raises(AppError) as e2:

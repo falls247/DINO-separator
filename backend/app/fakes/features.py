@@ -8,6 +8,7 @@ from collections.abc import Mapping, Sequence
 import numpy as np
 
 from app.contracts.types import (
+    FeatureNeed,
     FeatureResult,
     FeatureSignature,
     ImageFeatures,
@@ -49,6 +50,7 @@ class FakeFeatureStore:
         self._cache: dict[str, ImageFeatures] = {}
         self.compute_calls = 0  # 実際に「計算」した枚数（キャッシュ検証用）
         self.release_calls = 0  # release（中止でモデルを外す）の回数
+        self.last_need: FeatureNeed | None = None  # 直近の get_or_compute の need
 
     def _center(self, target: str) -> np.ndarray:
         return _unit(np.random.default_rng(_seed("center:" + target)).normal(size=self.dim))
@@ -69,8 +71,13 @@ class FakeFeatureStore:
         return ImageFeatures(global_vec=g, tile_vecs=t)
 
     def get_or_compute(
-        self, refs: Sequence[ImageRef], on_progress: ProgressFn | None = None
+        self,
+        refs: Sequence[ImageRef],
+        on_progress: ProgressFn | None = None,
+        need: FeatureNeed | None = None,
     ) -> FeatureResult:
+        """need は記録だけする（last_need）。パッチ・座標は作らない（実物の構成の切り替えは CachedFeatureStore のテスト）。"""
+        self.last_need = need
         features: dict[str, ImageFeatures] = {}
         failures: dict[str, str] = {}
         # 内訳は実物と同じく refs の枚数で数える（cached は呼ぶ前からキャッシュにあった画像）
@@ -97,8 +104,11 @@ class FakeFeatureStore:
     def release(self) -> None:
         self.release_calls += 1
 
-    def has(self, sha256: str) -> bool:
+    def has(self, sha256: str, need: FeatureNeed | None = None) -> bool:
         return sha256 in self._cache
 
-    def signature(self) -> FeatureSignature:
+    def signature(self, need: FeatureNeed | None = None) -> FeatureSignature:
         return self._signature
+
+    def patch_channels(self) -> int:
+        return self.dim

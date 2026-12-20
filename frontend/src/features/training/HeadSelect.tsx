@@ -1,52 +1,100 @@
 import { errorMessage } from '../../api/client';
-import { useSaveSettings, useSettings } from '../../api/queries';
+import { useSaveSettings, useSettings, useTrainHeads, useTrainSummary } from '../../api/queries';
+import type { SettingsBody, TrainHeads } from '../../api/types';
 import { inputCls } from '../../components/ui';
 import { toast } from '../../stores';
 
-export type Head = 'mlp' | 'logreg';
+export type Head = NonNullable<SettingsBody['classifier']['head']>;
 
 /**
  * 学習方法の表示名と説明。初めて見る人が選べるように、方式の中身（何をどう見分けるか）で呼び、
- * 両方の説明を選択欄の下に常に出す。「従来」「新方式」のような経緯を知らないと分からない呼び方をしない。
+ * すべての説明を選択欄の下に常に出す。「従来」「新方式」のような経緯を知らないと分からない呼び方や、説明のない
+ * 略称・専門用語を名前にしない（仕組みの名前は説明の中で補う）。
  */
 export const HEAD_LABEL: Record<Head, string> = {
   mlp: '一括判定（ニューラルネット）',
   logreg: '2段階判定（ロジスティック回帰）',
+  view_mean: '全体とタイルの平均で判定',
+  view_attn: '全体とタイルに重みを付けて判定',
+  view_mvt: '全体とタイルを見比べて判定',
+  view_mvt_xy: '全体とタイルを位置も含めて見比べて判定',
+  patch_mean: '画像の細部（パッチ）の平均で判定',
+  patch_xattn: '画像の細部（パッチ）から注目する所を選んで判定',
+  patch_xattn2: '画像の細部（パッチ）から注目する所を2段階で選んで判定',
 };
 export const HEAD_DESCRIPTION: Record<Head, string> = {
-  mlp: 'すべての振り分け先（サブフォルダを含む保存先）を、1つのニューラルネットで一度に見分ける。正解率を優先するときに選ぶ。学習に GPU を使う（GPU がないと時間がかかる）。',
+  mlp: 'すべての振り分け先（サブフォルダを含む保存先）を、1つのニューラルネットで一度に見分ける。正解率を優先するときの標準の選択。',
   logreg: 'まず分類対象（最上位のフォルダ）を見分け、次にその中の振り分け先を見分ける。GPU がなくても学習できる。一括判定より正解率が下がることがある。',
+  view_mean: '画像全体と、画像を重なりのある格子に切った領域（タイル）の特徴を平均して、画像1枚として学習する。タイルをまとめる方法の中で最も単純で、ほかの方法と比べる基準になる。',
+  view_attn: '判定の手がかりになるタイルほど大きな重みで合わせる（重みも学習する）。写っている物が画像の一部にだけあるときに向く。',
+  view_mvt: '画像全体とタイルの特徴を互いに参照させてから判定する（Transformer という仕組み）。タイルどうしの関係も手がかりにする。',
+  view_mvt_xy: '「全体とタイルを見比べて判定」に、各タイルが画像のどこにあるか（位置）を加える。',
+  patch_mean: '画像を 16 画素四方の小区画（パッチ）に分けた特徴を格子にまとめて保存し、その平均と画像全体の特徴で判定する。パッチを使う方法の中で最も単純で、比べる基準になる。',
+  patch_xattn: 'パッチの格子から、判定に使う所を学習した 8 個の「注目」で選び出して判定する（Cross-Attention という仕組み）。細部の違いで見分けたいときに向く。',
+  patch_xattn2: '「注目する所を選んで判定」の選び出しを 2 段重ねる。学習に時間がかかる。',
 };
 
-/** 版に記録される学習方法。設定で選べる Head に、評価スクリプトだけで学習する比較実験用の方法を足したもの。 */
-export type RecordedHead =
-  | Head
-  | 'view_mean'
-  | 'view_attn'
-  | 'view_mvt'
-  | 'view_mvt_xy'
-  | 'patch_mean'
-  | 'patch_xattn'
-  | 'patch_xattn2';
-const EXPERIMENT_LABEL: Record<Exclude<RecordedHead, Head>, string> = {
-  view_mean: '比較実験：全体とタイルを平均して判定',
-  view_attn: '比較実験：全体とタイルを重み付けして判定',
-  view_mvt: '比較実験：全体とタイルを互いに参照して判定',
-  view_mvt_xy: '比較実験：全体とタイルを位置つきで互いに参照して判定',
-  patch_mean: '比較実験：画像の細部（小区画）を平均して判定',
-  patch_xattn: '比較実験：画像の細部（小区画）から注目する所を選んで判定',
-  patch_xattn2: '比較実験：画像の細部（小区画）から注目する所を2段階で選んで判定',
-};
+/** 選択欄の並びとまとまり。 */
+export const HEAD_GROUPS: { label: string; heads: Head[] }[] = [
+  { label: '画像全体の特徴で判定', heads: ['mlp', 'logreg'] },
+  { label: '全体とタイルをまとめて判定（タイルが必要）', heads: ['view_mean', 'view_attn', 'view_mvt', 'view_mvt_xy'] },
+  { label: '画像の細部（パッチ）で判定（タイルは使わない）', heads: ['patch_mean', 'patch_xattn', 'patch_xattn2'] },
+];
+export const ALL_HEADS: Head[] = HEAD_GROUPS.flatMap((g) => g.heads);
+
+export const isPatchHead = (h: Head): boolean => h.startsWith('patch_');
+const isViewHead = (h: Head): boolean => h.startsWith('view_');
+/** 分類（推論）にも torch を使う方法。 */
+const torchToClassify = (h: Head): boolean => h === 'view_mvt' || h === 'view_mvt_xy' || isPatchHead(h);
+
+/** パッチ格子の選択肢（各軸この数以下に縮めて保存する）。 */
+export const PATCH_GRID_CHOICES = [8, 16] as const;
+const DEFAULT_PATCH_CHANNELS = 1024; // 既定のモデル（ViT-L/16）の値。取得前の見積もりに使う
+
+/** パッチ格子 1 枚の容量の上限（float16）。 */
+export const patchBytes = (grid: number, channels: number): number => grid * grid * channels * 2;
+
+export function fmtSize(n: number): string {
+  if (n >= 1024 ** 3) return `${(n / 1024 ** 3).toFixed(1)} GiB`;
+  if (n >= 1024 ** 2) return `${(n / 1024 ** 2).toFixed(1)} MiB`;
+  return `${Math.max(1, Math.round(n / 1024))} KiB`;
+}
+
+/** 学習方法ごとの、必要なものの一覧（説明の下に常に出す）。 */
+export function headNeeds(h: Head): string[] {
+  const out: string[] = [];
+  if (h === 'logreg') out.push('GPU・torch は不要');
+  else out.push(torchToClassify(h) ? '学習と分類に torch が必要（GPU 推奨。なければ CPU で動くが遅い）' : '学習に torch が必要（GPU 推奨。なければ CPU で動くが遅い）');
+  if (isViewHead(h)) out.push('「タイルも学習に使う」をオンにする');
+  if (isPatchHead(h)) out.push('「タイルも学習に使う」をオフにする', 'パッチを保存する空き容量');
+  return out;
+}
+
+/** パッチを使う方法のまとまりに出す、容量の目安。 */
+export function patchStorageNote(grid: number, channels: number, nImages: number | null): string {
+  const per = patchBytes(grid, channels);
+  const total = nImages != null ? `、この正解フォルダ（${nImages.toLocaleString()} 枚）で約 ${fmtSize(per * nImages)}` : '';
+  return `パッチは特徴とは別に保存する。格子 ${grid}×${grid} で 1 枚あたり最大 約 ${fmtSize(per)}${total}。最初の学習で全画像のパッチを抽出する（受信箱の画像も分類のときに抽出する）`;
+}
 
 /** 版の学習方法の表示名。学習方法を記録していない古い版は、すべて2段階判定で学習したもの。 */
-export const headLabel = (head: RecordedHead | null | undefined): string => {
-  const h = head ?? 'logreg';
-  return h === 'mlp' || h === 'logreg' ? HEAD_LABEL[h] : EXPERIMENT_LABEL[h];
-};
+export const headLabel = (head: Head | null | undefined): string => HEAD_LABEL[head ?? 'logreg'] ?? String(head);
 
-function useHead(): { head: Head; ready: boolean } {
+/** 版の記録のパッチ格子の表示。パッチを使わない版（null）は出さない。 */
+export const patchLabel = (grid: number | null | undefined): string | null => (grid == null ? null : `パッチ格子：${grid}×${grid}`);
+
+function useHead(): { head: Head; patchGrid: number; ready: boolean } {
   const settings = useSettings();
-  return { head: settings.data?.settings.classifier.head ?? 'mlp', ready: !!settings.data };
+  const c = settings.data?.settings.classifier;
+  return { head: c?.head ?? 'mlp', patchGrid: c?.patch_grid ?? 16, ready: !!settings.data };
+}
+
+/** 選択中の学習方法を今の設定・環境で学習できない理由。分からない（取得前）・学習できるなら null。 */
+export function useHeadProblem(): string | null {
+  const { head } = useHead();
+  const heads = useTrainHeads();
+  const st = heads.data?.heads.find((h) => h.head === head);
+  return st && !st.available ? (st.reason ?? '今の設定・環境では学習できない') : null;
 }
 
 /** 学習方法の選択欄。選ぶとその場で設定（classifier.head）に保存し、次の学習から使う。 */
@@ -69,9 +117,43 @@ export function HeadSelect({ disabled }: { disabled: boolean }) {
           });
         }}
       >
-        {(Object.keys(HEAD_LABEL) as Head[]).map((h) => (
-          <option key={h} value={h}>
-            {HEAD_LABEL[h]}
+        {HEAD_GROUPS.map((g) => (
+          <optgroup key={g.label} label={g.label}>
+            {g.heads.map((h) => (
+              <option key={h} value={h}>
+                {HEAD_LABEL[h]}
+              </option>
+            ))}
+          </optgroup>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+/** パッチ格子の選択欄（パッチを使う方法を選んでいるときだけ出す）。選ぶとその場で classifier.patch_grid を保存する。 */
+export function PatchGridSelect({ disabled, channels }: { disabled: boolean; channels: number }) {
+  const { patchGrid, ready } = useHead();
+  const save = useSaveSettings();
+  const choices = [...new Set<number>([...PATCH_GRID_CHOICES, patchGrid])].sort((a, b) => a - b);
+  return (
+    <label className="flex items-center gap-1.5 text-xs text-muted">
+      パッチ格子
+      <select
+        aria-label="パッチ格子"
+        className={`${inputCls} !w-auto !py-1`}
+        value={patchGrid}
+        disabled={disabled || !ready || save.isPending}
+        onChange={(e) => {
+          const next = Number(e.target.value);
+          save.mutate((s) => ({ ...s, classifier: { ...s.classifier, patch_grid: next } }), {
+            onError: (err) => toast.error(`パッチ格子を保存できなかった：${errorMessage(err)}`),
+          });
+        }}
+      >
+        {choices.map((g) => (
+          <option key={g} value={g}>
+            {g}×{g}（1 枚あたり最大 約 {fmtSize(patchBytes(g, channels))}）
           </option>
         ))}
       </select>
@@ -79,24 +161,73 @@ export function HeadSelect({ disabled }: { disabled: boolean }) {
   );
 }
 
+function environmentNote(data: TrainHeads | undefined): string | null {
+  if (!data) return null;
+  if (!data.torch_available) return 'この環境には torch がない。使えるのは2段階判定だけ';
+  return data.gpu_available ? 'この環境では GPU を学習に使える' : 'この環境では GPU を使えない（torch を使う方法は CPU で学習するので遅い）';
+}
+
 /**
- * 学習方法の説明。2つの方法の違いを、選択欄の近くに両方とも常に出す
+ * 学習方法の説明。すべての方法の違いと必要なものを、選択欄の近くに常に出す
  * （ツールチップに隠さない。選び直すとその場で保存されるので、選ぶ前に読めるようにする）。
+ * パッチを使う方法を選んでいれば、パッチ格子の選択欄と容量の目安も出す。
  */
-export function HeadDescription({ className = '' }: { className?: string }) {
-  const { head, ready } = useHead();
+export function HeadDescription({ className = '', disabled = false }: { className?: string; disabled?: boolean }) {
+  const { head, patchGrid, ready } = useHead();
+  const heads = useTrainHeads();
+  const summary = useTrainSummary();
+  const problem = useHeadProblem();
   if (!ready) return null;
+  const channels = heads.data?.patch_channels ?? DEFAULT_PATCH_CHANNELS;
+  const nImages = summary.data?.n_images ?? null;
+  const status = new Map((heads.data?.heads ?? []).map((h) => [h.head, h]));
+  const env = environmentNote(heads.data);
+  const free = heads.data?.free_bytes;
+  const required = isPatchHead(head) && nImages != null ? patchBytes(patchGrid, channels) * nImages : null;
   return (
-    <ul id="head-description" className={`space-y-1 text-xs text-muted ${className}`}>
-      {(Object.keys(HEAD_LABEL) as Head[]).map((h) => (
-        <li key={h} className={h === head ? 'text-fg' : undefined}>
-          <span className="font-bold">
-            {HEAD_LABEL[h]}
-            {h === head && '（選択中）'}
-          </span>
-          ：{HEAD_DESCRIPTION[h]}
-        </li>
+    <div id="head-description" className={`space-y-2 text-xs text-muted ${className}`}>
+      {problem && (
+        <p role="alert" className="rounded-md bg-warn-soft px-2 py-1 text-warn">
+          選択中の学習方法では学習を始められない：{problem}
+        </p>
+      )}
+      {isPatchHead(head) && (
+        <div className="space-y-1">
+          <PatchGridSelect disabled={disabled} channels={channels} />
+          <p>
+            画像の細部を、縦横それぞれ最大 {patchGrid} 個の区画にまとめて保存する。細かいほど容量が増える。
+            {required != null && `この正解フォルダでは約 ${fmtSize(required)} 必要`}
+            {required != null && free != null && `（データフォルダの空き：${fmtSize(free)}）`}
+            {required != null && '。'}
+          </p>
+        </div>
+      )}
+      {env && <p>{env}</p>}
+      {HEAD_GROUPS.map((g) => (
+        <section key={g.label} aria-label={g.label}>
+          <h4 className="font-bold">{g.label}</h4>
+          {g.heads.some(isPatchHead) && <p className="pl-2">{patchStorageNote(patchGrid, channels, nImages)}</p>}
+          <ul className="space-y-1 pl-2">
+            {g.heads.map((h) => {
+              const st = status.get(h);
+              return (
+                <li key={h} className={h === head ? 'text-fg' : undefined}>
+                  <span className="font-bold">
+                    {HEAD_LABEL[h]}
+                    {h === head && '（選択中）'}
+                  </span>
+                  ：{HEAD_DESCRIPTION[h]}
+                  <span className="block pl-2">
+                    必要なもの：{headNeeds(h).join('／')}
+                    {st && !st.available && h !== head && `（今は使えない：${st.reason ?? ''}）`}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
       ))}
-    </ul>
+    </div>
   );
 }
+

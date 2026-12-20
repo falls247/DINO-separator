@@ -18,8 +18,9 @@ from typing import Any
 
 from app.contracts.errors import AppError
 from app.contracts.interfaces import Settings
-from app.contracts.types import FeatureSignature, ModelBundle
-from app.ml.trainer import ARTIFACT_FILE
+from app.contracts.types import FeatureNeed, FeatureSignature, ModelBundle, bundle_need
+from app.ml.mlp_head import torch_available
+from app.ml.trainer import ARTIFACT_FILE, HEADS, TORCH_INFERENCE_HEADS
 from app.store.db import Database
 
 KEEP_VERSIONS = 5
@@ -27,13 +28,14 @@ META_FILE = "meta.json"
 
 
 class SqliteModelStore:
-    """ModelStore の実装。current_signature は現在の特徴の署名（TE が FeatureStore.signature を渡す）。"""
+    """ModelStore の実装。current_signature は、要る特徴（FeatureNeed）ごとの現在の署名
+    （TE が FeatureStore.signature を渡す）。is_usable は版の要る特徴（bundle_need）の署名と比べる。"""
 
     def __init__(
         self,
         settings: Settings,
         db: Database,
-        current_signature: Callable[[], FeatureSignature],
+        current_signature: Callable[[FeatureNeed], FeatureSignature],
     ) -> None:
         self._s = settings
         self._db = db
@@ -166,7 +168,16 @@ class SqliteModelStore:
         return self._to_bundle(row) if row is not None else None
 
     def is_usable(self, bundle: ModelBundle) -> tuple[bool, str | None]:
-        cur = self._sig()
+        """署名（版の学習方法が要る特徴の構成）、推論に要る torch、成果物のファイルを確かめる。model.joblib は読まない。"""
+        head = bundle.metrics.get("head") or "logreg"
+        if head not in HEADS:
+            return False, f"unknown classifier head: {head}"
+        need = bundle_need(bundle.metrics)
+        if need is None:
+            return False, "patch grid is not recorded for this model (train it again)"
+        if head in TORCH_INFERENCE_HEADS and not torch_available():
+            return False, f"torch is required to classify with this model (head: {head})"
+        cur = self._sig(need)
         if bundle.signature.model_id != cur.model_id:
             return False, (
                 f"model_id mismatch (trained: {bundle.signature.model_id}, current: {cur.model_id})"

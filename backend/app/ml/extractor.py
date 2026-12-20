@@ -42,7 +42,7 @@ class Extractor(Protocol):
 
 
 class TokenExtractor(Extractor, Protocol):
-    """パッチ格子も返せる抽出器（Issue #21 の比較実験。特徴ストアのパッチつきの構成だけが使う）。"""
+    """パッチ格子も返せる抽出器（Issue #21。特徴ストアのパッチつきの構成（パッチ特徴の学習方法）だけが使う）。"""
 
     def embed_tokens(self, batch: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """(embed と同じ (N, D), CLS だけを L2 正規化した (N, H), パッチ格子 (N, H/16, W/16, H) float32)。

@@ -6,6 +6,7 @@
   "top3_accuracy": 0.99,
   "head": null,
   "train_with_tiles": null,
+  "patch_grid": null,
   "active": true,
   "usable": true,
   "unusable_reason": null,

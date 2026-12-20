@@ -58,6 +58,9 @@ train_with_tiles = false
 global_weight = 0.5          # 全体ビューの重み（残りがタイル最大値）
 mixed_confidence = 0.7
 head = "mlp"                 # 学習方法。mlp：全振り分け先を一括判定（ニューラルネット） / logreg：分類対象→振り分け先の2段階判定（ロジスティック回帰）
+                             # / view_mean・view_attn・view_mvt・view_mvt_xy：全体とタイルをまとめて判定（タイルが必要）
+                             # / patch_mean・patch_xattn・patch_xattn2：画像の細部（パッチ格子）で判定（タイルなし。パッチを別に保存）
+patch_grid = 16              # パッチ特徴の学習方法で保存するパッチ格子（各軸この数以下。16 で 1 枚約 0.5 MiB）
 
 [extractor]
 model_id = "{DEFAULT_MODEL_ID}"
@@ -335,6 +338,10 @@ class ConfigSettings:
     @property
     def head(self) -> str:
         return self._cur().classifier.head
+
+    @property
+    def patch_grid(self) -> int:
+        return self._cur().classifier.patch_grid
 
     @property
     def upload_max_bytes(self) -> int:

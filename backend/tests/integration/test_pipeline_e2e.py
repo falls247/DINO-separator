@@ -49,7 +49,7 @@ class Env:
 
     @property
     def extractor(self) -> ColorExtractor:
-        ex = self.container.feature_store._injected  # type: ignore[attr-defined]
+        ex = self.container.feature_store._shared.injected  # type: ignore[attr-defined]
         assert isinstance(ex, ColorExtractor)
         return ex
 

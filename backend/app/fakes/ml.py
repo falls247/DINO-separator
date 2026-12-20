@@ -21,6 +21,7 @@ from app.contracts.types import (
     PredictionDetail,
     ProgressFn,
     TrainingSample,
+    TrainPlan,
 )
 
 FAKE_CREATED_AT = datetime(2026, 12, 10, 9, 0, tzinfo=UTC)
@@ -87,9 +88,29 @@ def fake_metrics(samples: Sequence[TrainingSample]) -> dict[str, Any]:
 
 
 class FakeTrainer:
-    def __init__(self, artifact_root: Path | None = None, feature_dim: int = 64) -> None:
+    """unavailable：学習方法 → 学習できない理由（投入前の検査のテスト用）。plan は 2段階判定・タイルなし。"""
+
+    def __init__(
+        self,
+        artifact_root: Path | None = None,
+        feature_dim: int = 64,
+        unavailable: Mapping[str, str] | None = None,
+        plan: TrainPlan | None = None,
+    ) -> None:
         self.artifact_root = artifact_root or Path("fake-artifacts")
         self.feature_dim = feature_dim
+        self.unavailable = dict(unavailable or {})
+        self._plan = plan or TrainPlan(head="logreg", train_with_tiles=False)
+        self.last_plan: TrainPlan | None = None  # 直近の fit に渡された plan
+
+    def plan(self) -> TrainPlan:
+        return self._plan
+
+    def head_unavailable(self, head: str) -> str | None:
+        return self.unavailable.get(head)
+
+    def gpu_available(self) -> bool:
+        return False
 
     def fit(
         self,
@@ -97,7 +118,9 @@ class FakeTrainer:
         features: Mapping[str, ImageFeatures],
         signature: FeatureSignature,
         on_progress: ProgressFn | None = None,
+        plan: TrainPlan | None = None,
     ) -> ModelBundle:
+        self.last_plan = plan
         if len(samples) < 2:
             raise AppError("NOT_ENOUGH_DATA", "at least 2 images are required")
         if on_progress:

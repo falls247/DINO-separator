@@ -98,6 +98,8 @@ def collect_samples(client: TestClient) -> list[SampleResult]:
         client.post("/api/library/folders", json={"parent": "分類対象A", "name": "サブX"}),
     )
     rec("train_summary", client.get("/api/train/summary"))
+    heads = rec("train_heads", client.get("/api/train/heads"))
+    heads["free_bytes"] = 100 * 1024**3  # 空き容量は実行する環境で変わるので、サンプルは固定値にする
     job = rec("train_start", client.post("/api/train"))
     rec("jobs_get", client.get(f"/api/jobs/{job['job_id']}"))
     rec("jobs_events", client.get(f"/api/jobs/{job['job_id']}/events"))

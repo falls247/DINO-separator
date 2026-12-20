@@ -393,6 +393,8 @@ class CvScores(BaseModel):
 
 class TrainMetrics(BaseModel):
     head: HeadName | None = None  # この版の学習方法。項目のない古い版は None（2段階判定で学習したもの）
+    # タイルも学習に入れたか（学習開始時の classifier.train_with_tiles）。項目のない古い版は None
+    train_with_tiles: bool | None = None
     n_samples: int
     n_targets: int
     n_destinations: int
@@ -415,6 +417,7 @@ class ModelSummary(BaseModel):
     accuracy: float | None = None
     top3_accuracy: float | None = None
     head: HeadName | None = None  # 学習方法。古い版は None（2段階判定で学習したもの）
+    train_with_tiles: bool | None = None  # タイルも学習に入れたか。古い版は None（不明）
     active: bool
     usable: bool
     unusable_reason: str | None = None

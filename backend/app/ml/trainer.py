@@ -722,6 +722,7 @@ class SklearnTrainer:
         metrics = TrainMetrics.model_validate(
             {
                 "head": artifact.head,
+                "train_with_tiles": artifact.train_with_tiles,
                 "n_samples": n,
                 "n_targets": len(targets),
                 "n_destinations": len(dest_counts),

@@ -229,6 +229,24 @@ def test_models_api(store_env) -> None:  # type: ignore[no-untyped-def]
     assert c.post("/api/models/1/activate").status_code == 409
 
 
+
+def test_train_with_tiles_recorded_per_version(store_env, data) -> None:  # type: ignore[no-untyped-def]
+    """版ごとにタイルを学習に入れたかを記録する。項目のない古い版は None。"""
+    store, settings, _, plain = store_env
+    assert plain.metrics["train_with_tiles"] is False
+    samples, feats, _ = data
+    settings.train_with_tiles = True
+    tiled = SklearnTrainer(settings).fit(samples, feats, SIG)
+    assert TrainMetrics.model_validate(tiled.metrics).train_with_tiles is True
+    store.save(clone(settings, plain))  # clone は保存前に続けて呼ぶと同じ名前になる
+    store.save(clone(settings, tiled))
+    c = clone(settings, plain)
+    old_metrics = {k: v for k, v in c.metrics.items() if k != "train_with_tiles"}
+    store.save(type(c)(**{**c.__dict__, "metrics": old_metrics}))
+    got = {b.version: models_api.to_summary(store, b).train_with_tiles for b in store.list()}
+    assert got == {1: False, 2: True, 3: None}
+    assert models_api.read_model(3, store).metrics.train_with_tiles is None
+
 def test_candidate_breakdown_and_neighbors(settings: FakeSettings, data) -> None:  # type: ignore[no-untyped-def]
     import joblib
 

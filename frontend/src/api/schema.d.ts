@@ -908,6 +908,8 @@ export interface components {
             top3_accuracy?: number | null;
             /** Head */
             head?: ("mlp" | "logreg") | null;
+            /** Train With Tiles */
+            train_with_tiles?: boolean | null;
             /** Active */
             active: boolean;
             /** Usable */
@@ -936,6 +938,8 @@ export interface components {
             top3_accuracy?: number | null;
             /** Head */
             head?: ("mlp" | "logreg") | null;
+            /** Train With Tiles */
+            train_with_tiles?: boolean | null;
             /** Active */
             active: boolean;
             /** Usable */
@@ -1109,6 +1113,8 @@ export interface components {
         TrainMetrics: {
             /** Head */
             head?: ("mlp" | "logreg") | null;
+            /** Train With Tiles */
+            train_with_tiles?: boolean | null;
             /** N Samples */
             n_samples: number;
             /** N Targets */

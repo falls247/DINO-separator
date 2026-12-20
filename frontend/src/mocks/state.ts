@@ -356,6 +356,7 @@ export class MockDb {
       accuracy: metrics.accuracy,
       top3_accuracy: metrics.top3_accuracy,
       head: metrics.head ?? null,
+      train_with_tiles: metrics.train_with_tiles ?? null,
       active,
       usable: true,
       unusable_reason: null,
@@ -402,6 +403,7 @@ export class MockDb {
     const round = (x: number) => Math.round(x * 1000) / 1000;
     return {
       head,
+      train_with_tiles: this.settings.classifier.train_with_tiles ?? false,
       n_samples: nImages,
       n_targets: targets.length,
       n_destinations: trainable.length,

@@ -83,6 +83,7 @@
 | `frontend/src/components/jobProgress.ts`、`ProgressFacts.tsx` | 進捗の内訳（件数・バイト数・速度・残り時間）の表示文と表示。学習画面と受信箱の分類で共用 | frontend |
 | `frontend/src/components/FolderPicker.tsx`、`folderTree.ts` | 保存先のフォルダ選択（受信箱の F）。折りたたみのツリーで、最初は最上位と第1候補の祖先だけを開く。検索中は該当するフォルダを平らに出す。表示順の計算は `folderTree.ts` | frontend |
 | `frontend/src/features/training/HeadSelect.tsx` | 学習方法の選択欄（学習画面の「学習を開始」の横。選ぶとその場で `classifier.head` を保存）、2つの方法の説明 `HeadDescription`（選択欄の下に両方とも常に出す。選び直すとその場で保存されるので、選ぶ前に読めるようにする）、版の学習方法の表示名 `headLabel`。表示名は `mlp` が「一括判定（ニューラルネット）」、`logreg` が「2段階判定（ロジスティック回帰）」 | frontend |
+| `frontend/src/features/training/TileToggle.tsx` | 「タイルも学習に使う」のチェックボックス（学習画面で `HeadSelect` の隣。変えるとその場で `classifier.train_with_tiles` を保存。設定画面の「詳細」の同名項目と同じ値）、常に出す説明 `TileDescription`、版の記録の表示 `tileLabel`（「タイル：あり／なし」。記録のない古い版は出さない） | frontend |
 | `frontend/src/components/CancelJobButton.tsx` | ジョブの中止ボタン（学習画面・受信箱の分類）と、中止で終わったかの判定 `isCancelled` | frontend |
 | `frontend/src/hooks/useResumeJobs.ts` | 起動時に `GET /api/jobs` で実行中のジョブ ID を取り直し、`GET /api/jobs/latest` の未表示の終了ジョブを完了トーストで1回知らせて `POST /api/jobs/{id}/seen` で表示済みにする（`Shell` で呼ぶ） | frontend |
 | `frontend/src/components/LastJobResult.tsx` | 終わったジョブの結果欄（終了時刻、成功／失敗／中止／再起動で中断、失敗画像の一覧）。学習画面と受信箱が使う | frontend |
@@ -94,7 +95,7 @@
 
 **学習**
 1. `POST /api/train`（`api.train.start_train`）が `pipeline.jobs.make_train_job` のジョブを `JobRunner.submit("train")` に渡す
-2. ジョブ：`LibraryIndex.training_samples(on_progress)`（毎回再走査。未計算の画像のハッシュを計算する。phase=scan。内訳の stage は listing（stat して一覧作成。total=0）→ hashing（total はハッシュが必要な枚数。計算済みは cached）。最後は必ず done == total）→ `FeatureStore.get_or_compute`（phase=extract。先にキャッシュ済みを数えて内訳の `todo` を確定し、その後に計算した枚数・失敗を数える）→ 特徴を取れた画像だけで `Trainer.fit`（fit・evaluate。学習方法は開始時の `Settings.head`）
+2. ジョブ：`LibraryIndex.training_samples(on_progress)`（毎回再走査。未計算の画像のハッシュを計算する。phase=scan。内訳の stage は listing（stat して一覧作成。total=0）→ hashing（total はハッシュが必要な枚数。計算済みは cached）。最後は必ず done == total）→ `FeatureStore.get_or_compute`（phase=extract。先にキャッシュ済みを数えて内訳の `todo` を確定し、その後に計算した枚数・失敗を数える）→ 特徴を取れた画像だけで `Trainer.fit`（fit・evaluate。学習方法は開始時の `Settings.head`、タイルを学習に入れるかは開始時の `Settings.train_with_tiles`。どちらも版の `metrics`（`head`・`train_with_tiles`）に記録し、`ModelSummary` にも出す。項目のない古い版は `None`）
 3. `ModelStore.save` → `activate(新しい版)` → `PredictionWriter.invalidate_all()`。この順序は固定
 4. result は `{model_version, n_images, n_failed, failures[≤100]}`。failures の path は正解ルートからの相対パス
 5. 中止（`POST /api/jobs/{id}/cancel`）すると、次に進捗を報告したときに止まる（failed、`JOB_CANCELLED`）。計算したハッシュと特徴は残るので、次の学習は続きから計算する。版は作らない。fit・evaluate は最初からやり直す。中止で止まったジョブは `_release_on_cancel` が `FeatureStore.release()` を呼び、モデルを GPU から外す（次の計算で読み直す。分類ジョブも同じ）
@@ -160,9 +161,9 @@
 | `tests/unit/td/test_inbox_images.py` | アップロード（連番・形式不一致・上限超過）、一覧の絞り込み、サムネイル |
 | `tests/unit/td/test_library_thumb.py` | 正解ルートのサムネイル API：学習対象だけ返す、ルート外・直下・隠し・除外・消えた画像は 404、移動後は新しい場所で返す |
 | `tests/unit/tc/test_mlp_head.py`（torch がなければ飛ばす。CI では走らない） | MLP の学習と予測（内訳 score = score1 × score2、予測時に第2段を切ると分類対象単位）、numpy の `proba` と torch の一致、タイルなしで学習した版は推論でタイルを混ぜない、torch なしでは `JOB_FAILED`、学習方法の項目がない古い成果物を2段階判定（`logreg`）として読む |
-| `tests/unit/tc/test_tc.py` | 合成データでの正解率、cv_results.json の保存と `cv-results` API（絞り込み・並び順・ページング・古い版）、サブフォルダが独立した候補になる、少数クラスの k 近傍法、unknown・mixed、再現性、版管理 |
+| `tests/unit/tc/test_tc.py` | 合成データでの正解率、版ごとのタイル学習の記録（`metrics`・`ModelSummary` の `train_with_tiles`、項目のない古い版は `None`）、cv_results.json の保存と `cv-results` API（絞り込み・並び順・ページング・古い版）、サブフォルダが独立した候補になる、少数クラスの k 近傍法、unknown・mixed、再現性、版管理 |
 | `tests/integration/test_pipeline_e2e.py` | 除外 → 学習 → アップロード → 分類 → 保存 → 再学習、キャッシュの再利用、stale と再分類、版の切り替え、取り消し後の再分類、設定変更で使用不可、MODEL_NOT_READY、応答の型、学習ジョブの進捗が scan → extract の順で内訳が合う、実行中のジョブの一覧 API、ハッシュ計算中の中止で計算済みのハッシュが残り版を作らず、モデルを外す |
-| `frontend/src/**/*.test.ts(x)` | 学習方法の選択欄（選ぶと `classifier.head` を保存、学習中は無効、古い版の表示名）、混同行列のセル選択（画像一覧・古い版の案内・見つからない・0 件のセル）、設定画面の対象外フォルダ欄の追加・削除、進捗の内訳の表示文、ツリーのチェック連動、ライブラリ読込み中の不定進捗と経過秒、選択状態、キー割り当て、グリッド移動、保留率の目安、設定エラーの分解、画像の URL が中身のハッシュで変わる、保存先選択のツリーの開閉（▶ で保存しない、→ ← の開閉と親への移動、第1候補の祖先を開く、検索で閉じたフォルダも出る）、学習警告の集約 |
+| `frontend/src/**/*.test.ts(x)` | 学習方法の選択欄（選ぶと `classifier.head` を保存、学習中は無効、古い版の表示名）、「タイルも学習に使う」（変えると `classifier.train_with_tiles` を保存、学習中は無効、記録のない古い版は表示しない）、混同行列のセル選択（画像一覧・古い版の案内・見つからない・0 件のセル）、設定画面の対象外フォルダ欄の追加・削除、進捗の内訳の表示文、ツリーのチェック連動、ライブラリ読込み中の不定進捗と経過秒、選択状態、キー割り当て、グリッド移動、保留率の目安、設定エラーの分解、画像の URL が中身のハッシュで変わる、保存先選択のツリーの開閉（▶ で保存しない、→ ← の開閉と親への移動、第1候補の祖先を開く、検索で閉じたフォルダも出る）、学習警告の集約 |
 | `frontend/e2e/flow.spec.ts` | 除外設定 → 学習 → アップロード → 分類 → 保存 → 取り消し（モック） |
 | `frontend/e2e-real/flow.spec.ts` | 実バックエンドで、上の流れに加えて該当なし保存と取り消し、ファイルが実際に移動・復元されること |
 | `frontend/e2e-real/persist.spec.ts` | バックエンドの再起動後も配色・除外・該当なし保存先が config.toml に残り、`/` の静的配信で画面に反映される |
@@ -232,7 +233,7 @@
 - 学習方法（`Settings.head`、ADR-012）：`"mlp"` は振り分け先を1つの MLP で直接分類し、分類対象の確率は振り分け先の確率の和（`to_targets`）。`"logreg"` は分類対象 → 振り分け先の2段階判定（ADR-004）。成果物が自分の `head` を持つので、予測は設定値ではなく版の `head` で分かれる（MLP の版と2段階判定の版を「使用する」で行き来できる）
 - `ClassifierArtifact` の項目は追加だけにし、既定値を持たせる（`head`・`mlp`・`classes`・`class_target`。項目のない古い `model.joblib` は既定値で `"logreg"` として読める）。`mlp_head.MlpHead` も pickle されるので、改名・移動・項目の変更をしない
 - MLP の推論は numpy だけ（`MlpHead.proba`）。torch は `fit_mlp` の中だけで import する。`head = "mlp"` で torch がなければ `JOB_FAILED` で止める（黙って2段階判定に切り替えない）。フェイクの構成（`FakeSettings`、`DINO_SEPARATOR_FAKE_FEATURES=1` のときの `FakeModelIdSettings`）は常に `"logreg"`。CI は torch を入れないので、MLP のテストは手元でしか走らない
-- MLP の版は、タイルも学習に入れた版（`artifact.train_with_tiles`）だけ、推論でタイルを混ぜる（`mix_rows`。入れていない版で混ぜると正解率が下がる）。2段階判定の版は学習に関係なく `global_weight` で混ぜる。学習時の評価（`image_proba`）と予測（`ClassifierArtifact.mlp_image`）で同じ規則を使う
+- MLP の版は、タイルも学習に入れた版（`artifact.train_with_tiles`）だけ、推論でタイルを混ぜる（`mix_rows`。入れていない版で混ぜると正解率が下がる）。2段階判定の版は学習に関係なく `global_weight` で混ぜる（学習画面の「タイルも学習に使う」の説明文は Issue #17 の指定どおり「混ぜるのはこの設定で学習した版だけ」としており、2段階判定には当てはまらない）。学習時の評価（`image_proba`）と予測（`ClassifierArtifact.mlp_image`）で同じ規則を使う
 - MLP の分類対象抜き検証（`unknown_detection`）は、分類対象を `LOTO_GROUPS` 組に分け、1組ずつ丸ごと外して残りの全画像で学習する。2段階判定（分類対象ごと最大 25 枚で学習）とは手順が違うので、学習方法をまたいで値を比べない
 - MLP の学習は GPU の計算順で結果がわずかに変わる（シードは固定）。ラベル平滑化（0.1）で確率の最大値は 0.9 前後までしか上がらない。`tau1` を手で固定している場合と `mixed_confidence` は、学習方法を変えたら見直す。既定の `mixed_confidence = 0.7` では、MLP の版で「混在の疑い」がほぼ出ない（タイルの確率が届かない。2段階判定の版は実データの 67% に付く。`measurements.md` 3.3 節）
 - `fit_mlp` は、学習データにないクラスのクラス重みを 0 にする。重みはラベル平滑化の項にも掛かるので、枚数 1 として重みを付けると、存在しないクラスへ確率が流れる（分類対象抜き検証の検出率が実際より高く出た）

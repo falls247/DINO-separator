@@ -45,7 +45,8 @@ def trained(tmp_path_factory: pytest.TempPathFactory) -> tuple[FakeSettings, Mod
 def test_mlp_fit_predict(trained) -> None:  # type: ignore[no-untyped-def]
     settings, bundle, fs = trained
     m = TrainMetrics.model_validate(bundle.metrics)
-    assert m.head == "mlp" and m.accuracy > 0.9 and m.top3_accuracy >= m.accuracy
+    assert m.head == "mlp" and m.train_with_tiles is False
+    assert m.accuracy > 0.9 and m.top3_accuracy >= m.accuracy
     assert m.n_targets == 3 and m.n_destinations == 5
     assert {s.target: s.method for s in m.stage2} == {"A": "mlp", "B": "none", "C": "mlp"}
     assert ("FEW_IMAGES", "C/z") in {(w.code, w.path) for w in m.warnings}

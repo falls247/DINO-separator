@@ -5,6 +5,7 @@
   "accuracy": 0.93,
   "top3_accuracy": 0.99,
   "head": null,
+  "train_with_tiles": null,
   "active": true,
   "usable": true,
   "unusable_reason": null,

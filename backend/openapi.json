@@ -3858,6 +3858,17 @@
             ],
             "title": "Head"
           },
+          "train_with_tiles": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Train With Tiles"
+          },
           "active": {
             "type": "boolean",
             "title": "Active"
@@ -3952,6 +3963,17 @@
               }
             ],
             "title": "Head"
+          },
+          "train_with_tiles": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Train With Tiles"
           },
           "active": {
             "type": "boolean",
@@ -4408,6 +4430,17 @@
               }
             ],
             "title": "Head"
+          },
+          "train_with_tiles": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Train With Tiles"
           },
           "n_samples": {
             "type": "integer",

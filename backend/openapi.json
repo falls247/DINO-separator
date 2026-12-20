@@ -3849,7 +3849,11 @@
                 "type": "string",
                 "enum": [
                   "mlp",
-                  "logreg"
+                  "logreg",
+                  "view_mean",
+                  "view_attn",
+                  "view_mvt",
+                  "view_mvt_xy"
                 ]
               },
               {
@@ -3955,7 +3959,11 @@
                 "type": "string",
                 "enum": [
                   "mlp",
-                  "logreg"
+                  "logreg",
+                  "view_mean",
+                  "view_attn",
+                  "view_mvt",
+                  "view_mvt_xy"
                 ]
               },
               {
@@ -4422,7 +4430,11 @@
                 "type": "string",
                 "enum": [
                   "mlp",
-                  "logreg"
+                  "logreg",
+                  "view_mean",
+                  "view_attn",
+                  "view_mvt",
+                  "view_mvt_xy"
                 ]
               },
               {

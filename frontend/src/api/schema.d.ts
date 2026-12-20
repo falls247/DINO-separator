@@ -907,7 +907,7 @@ export interface components {
             /** Top3 Accuracy */
             top3_accuracy?: number | null;
             /** Head */
-            head?: ("mlp" | "logreg") | null;
+            head?: ("mlp" | "logreg" | "view_mean" | "view_attn" | "view_mvt" | "view_mvt_xy") | null;
             /** Train With Tiles */
             train_with_tiles?: boolean | null;
             /** Active */
@@ -937,7 +937,7 @@ export interface components {
             /** Top3 Accuracy */
             top3_accuracy?: number | null;
             /** Head */
-            head?: ("mlp" | "logreg") | null;
+            head?: ("mlp" | "logreg" | "view_mean" | "view_attn" | "view_mvt" | "view_mvt_xy") | null;
             /** Train With Tiles */
             train_with_tiles?: boolean | null;
             /** Active */
@@ -1112,7 +1112,7 @@ export interface components {
         /** TrainMetrics */
         TrainMetrics: {
             /** Head */
-            head?: ("mlp" | "logreg") | null;
+            head?: ("mlp" | "logreg" | "view_mean" | "view_attn" | "view_mvt" | "view_mvt_xy") | null;
             /** Train With Tiles */
             train_with_tiles?: boolean | null;
             /** N Samples */

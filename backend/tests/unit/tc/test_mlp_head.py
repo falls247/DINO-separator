@@ -50,6 +50,8 @@ def test_mlp_fit_predict(trained) -> None:  # type: ignore[no-untyped-def]
     assert m.n_targets == 3 and m.n_destinations == 5
     assert {s.target: s.method for s in m.stage2} == {"A": "mlp", "B": "none", "C": "mlp"}
     assert ("FEW_IMAGES", "C/z") in {(w.code, w.path) for w in m.warnings}
+    art = joblib.load(bundle.artifact_dir / ARTIFACT_FILE)
+    assert art.view is None and art.head_config["train_steps"] > 0  # 更新回数（タイル統合ヘッドとの比較用）
     pred = SklearnPredictor(settings)
     for dest in ("A", "A/x", "B", "C/y"):
         p = pred.predict(fresh(fs, dest), bundle, 3)

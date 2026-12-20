@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { errorMessage } from '../../api/client';
 import { useSaveSettings, useSettings, useTrainHeads, useTrainSummary } from '../../api/queries';
 import type { SettingsBody, TrainHeads } from '../../api/types';
@@ -8,7 +9,7 @@ export type Head = NonNullable<SettingsBody['classifier']['head']>;
 
 /**
  * 学習方法の表示名・要約・説明。表示名はモデルの方式名（MLP、Transformer など）を先頭に出し、どの方式か判別できるようにする。
- * 方式名だけでは初めて見る人に分からないので、要約（何をどう見分けるか）と説明を名前の下に常に出し、略称は説明の中で補う。
+ * 方式名だけでは初めて見る人に分からないので、要約（何をどう見分けるか）と説明を名前の下に出し、略称は説明の中で補う（既定は選択中の方法だけ。「説明文表示」で全方法）。
  * 「従来」「新方式」のような経緯を知らないと分からない呼び方はしない。層の数は `ml/view_heads.py`・`ml/patch_heads.py` の既定値と揃える。
  */
 export const HEAD_LABEL: Record<Head, string> = {
@@ -74,7 +75,7 @@ export function fmtSize(n: number): string {
   return `${Math.max(1, Math.round(n / 1024))} KiB`;
 }
 
-/** 学習方法ごとの、必要なものの一覧（説明の下に常に出す）。 */
+/** 学習方法ごとの、必要なものの一覧（説明の下に出す）。 */
 export function headNeeds(h: Head): string[] {
   const out: string[] = [];
   if (h === 'logreg') out.push('GPU・torch は不要');
@@ -181,12 +182,46 @@ function environmentNote(data: TrainHeads | undefined): string | null {
   return data.gpu_available ? 'この環境では GPU を学習に使える' : 'この環境では GPU を使えない（torch を使う方法は CPU で学習するので遅い）';
 }
 
+/** 1 つの学習方法の名前・要約・説明・必要なもの。選択中でない方法は、学習できない理由も付ける（選択中の方法の理由は警告で出す）。 */
+function HeadItem({ h, selected, st }: { h: Head; selected: boolean; st: TrainHeads['heads'][number] | undefined }) {
+  return (
+    <li className={selected ? 'text-fg' : undefined}>
+      <span className="block font-bold">
+        {HEAD_LABEL[h]}
+        {selected && '（選択中）'}
+      </span>
+      <span className="block pl-2">
+        {HEAD_SUMMARY[h]}。{HEAD_DESCRIPTION[h]}
+      </span>
+      <span className="block pl-2">
+        必要なもの：{headNeeds(h).join('／')}
+        {st && !st.available && !selected && `（今は使えない：${st.reason ?? ''}）`}
+      </span>
+    </li>
+  );
+}
+
+/** 選択中でない方法のうち、今は使えないものを理由ごとにまとめる（理由はまとまり単位で同じことが多いので、1 行に束ねて短くする）。 */
+function unavailableByReason(data: TrainHeads | undefined, head: Head): { reason: string; heads: Head[] }[] {
+  const byReason = new Map<string, Head[]>();
+  for (const h of ALL_HEADS) {
+    const st = data?.heads.find((x) => x.head === h);
+    if (!st || st.available || h === head) continue;
+    const reason = st.reason ?? '今の設定・環境では学習できない';
+    byReason.set(reason, [...(byReason.get(reason) ?? []), h]);
+  }
+  return [...byReason].map(([reason, heads]) => ({ reason, heads }));
+}
+
 /**
- * 学習方法の説明。すべての方法の違いと必要なものを、選択欄の近くに常に出す
- * （ツールチップに隠さない。選び直すとその場で保存されるので、選ぶ前に読めるようにする）。
+ * 学習方法の説明。既定では選択中の方法の名前・要約・説明・必要なものだけを選択欄の下に出し（全方法ぶんは長いので）、
+ * 「説明文表示」をオンにすると全方法の違いと必要なものを並べる（選び直すとその場で保存されるので、選ぶ前に読めるようにする）。
+ * 「説明文表示」は画面の中だけの状態で保存しない（受信箱の表示切替と同じ）。
+ * 選択中の方法を学習できない理由の警告、環境の注記、選択中でない方法を今は使えない理由は、どちらの表示でも出す。
  * パッチを使う方法を選んでいれば、パッチ格子の選択欄と容量の目安も出す。
  */
 export function HeadDescription({ className = '', disabled = false }: { className?: string; disabled?: boolean }) {
+  const [showAll, setShowAll] = useState(false);
   const { head, patchGrid, ready } = useHead();
   const heads = useTrainHeads();
   const summary = useTrainSummary();
@@ -198,52 +233,53 @@ export function HeadDescription({ className = '', disabled = false }: { classNam
   const env = environmentNote(heads.data);
   const free = heads.data?.free_bytes;
   const required = isPatchHead(head) && nImages != null ? patchBytes(patchGrid, channels) * nImages : null;
+  const unavailable = showAll ? [] : unavailableByReason(heads.data, head);
+  const groups = showAll ? HEAD_GROUPS : HEAD_GROUPS.filter((g) => g.heads.includes(head)).map((g) => ({ ...g, heads: [head] }));
   return (
-    <div id="head-description" className={`space-y-2 text-xs text-muted ${className}`}>
-      {problem && (
-        <p role="alert" className="rounded-md bg-warn-soft px-2 py-1 text-warn">
-          選択中の学習方法では学習を始められない：{problem}
-        </p>
-      )}
-      {isPatchHead(head) && (
-        <div className="space-y-1">
-          <PatchGridSelect disabled={disabled} channels={channels} />
-          <p>
-            画像の細部を、縦横それぞれ最大 {patchGrid} 個の区画にまとめて保存する。細かいほど容量が増える。
-            {required != null && `この正解フォルダでは約 ${fmtSize(required)} 必要`}
-            {required != null && free != null && `（データフォルダの空き：${fmtSize(free)}）`}
-            {required != null && '。'}
+    <div className={`space-y-2 text-xs text-muted ${className}`}>
+      <label className="flex w-fit items-center gap-1.5">
+        <input type="checkbox" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} />
+        説明文表示（オンにすると、すべての学習方法の説明を並べる）
+      </label>
+      <div id="head-description" className="space-y-2">
+        {problem && (
+          <p role="alert" className="rounded-md bg-warn-soft px-2 py-1 text-warn">
+            選択中の学習方法では学習を始められない：{problem}
           </p>
-        </div>
-      )}
-      {env && <p>{env}</p>}
-      {HEAD_GROUPS.map((g) => (
-        <section key={g.label} aria-label={g.label}>
-          <h4 className="font-bold">{g.label}</h4>
-          {g.heads.some(isPatchHead) && <p className="pl-2">{patchStorageNote(patchGrid, channels, nImages)}</p>}
-          <ul className="space-y-1 pl-2">
-            {g.heads.map((h) => {
-              const st = status.get(h);
-              return (
-                <li key={h} className={h === head ? 'text-fg' : undefined}>
-                  <span className="block font-bold">
-                    {HEAD_LABEL[h]}
-                    {h === head && '（選択中）'}
-                  </span>
-                  <span className="block pl-2">
-                    {HEAD_SUMMARY[h]}。{HEAD_DESCRIPTION[h]}
-                  </span>
-                  <span className="block pl-2">
-                    必要なもの：{headNeeds(h).join('／')}
-                    {st && !st.available && h !== head && `（今は使えない：${st.reason ?? ''}）`}
-                  </span>
-                </li>
-              );
-            })}
+        )}
+        {isPatchHead(head) && (
+          <div className="space-y-1">
+            <PatchGridSelect disabled={disabled} channels={channels} />
+            <p>
+              画像の細部を、縦横それぞれ最大 {patchGrid} 個の区画にまとめて保存する。細かいほど容量が増える。
+              {required != null && `この正解フォルダでは約 ${fmtSize(required)} 必要`}
+              {required != null && free != null && `（データフォルダの空き：${fmtSize(free)}）`}
+              {required != null && '。'}
+            </p>
+          </div>
+        )}
+        {env && <p>{env}</p>}
+        {groups.map((g) => (
+          <section key={g.label} aria-label={g.label}>
+            <h4 className="font-bold">{g.label}</h4>
+            {g.heads.some(isPatchHead) && <p className="pl-2">{patchStorageNote(patchGrid, channels, nImages)}</p>}
+            <ul className="space-y-1 pl-2">
+              {g.heads.map((h) => (
+                <HeadItem key={h} h={h} selected={h === head} st={status.get(h)} />
+              ))}
+            </ul>
+          </section>
+        ))}
+        {unavailable.length > 0 && (
+          <ul aria-label="今は使えない学習方法" className="space-y-1">
+            {unavailable.map((u) => (
+              <li key={u.reason}>
+                今は使えない：{u.heads.map((h) => HEAD_LABEL[h]).join('、')}（{u.reason}）
+              </li>
+            ))}
           </ul>
-        </section>
-      ))}
+        )}
+      </div>
     </div>
   );
 }
-

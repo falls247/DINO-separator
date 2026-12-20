@@ -9,8 +9,13 @@
 
 - 学習は画像単位（ビューを独立サンプルにしない）。交差エントロピー、ラベル平滑化 0.1、クラス重みは元画像の枚数で数える
 - 可変長の入力は埋め草で揃え、有効位置のマスクで標準化の統計・平均・Attention・Transformer のキーから外す
-- 成果物には numpy の重みだけを入れ、推論は numpy だけで行う（mlp_head.py と同じ方針）。torch の順伝播（`_Net`）と
-  numpy の順伝播（`ViewHeadWeights.image_proba`）は同じ式を書く。変えたら両方を直す（`test_view_heads.py`）
+- 成果物には numpy の重み（`ViewHeadWeights`）だけを入れる（torch のオブジェクトを pickle しない。旧版もそのまま読める）
+- 推論：mean・attn は numpy（`ViewHeadWeights.image_proba`）。mvt は学習と同じ torch のモジュール（`_net`）を重みから
+  組み直して使う（`from_weights`。CUDA があれば GPU、VRAM 不足なら CPU。eval・inference_mode、標準化と埋め草の扱いは
+  `_train` と同じ）。組み直したモジュールは重みのインスタンスに持ち、pickle には入れない（`__getstate__`）。torch を
+  import できなければ mvt の推論は MODEL_NOT_READY（numpy に黙って切り替えない）
+- numpy の mvt の順伝播（`ViewHeadWeights._mvt`）は推論には使わず、torch と一致することを確かめる基準として残す。
+  torch（`_net`）と numpy は同じ式を書く。変えたら両方を直す（`test_view_heads.py`）
 - ビュー別の確率は出さない（`view_proba` は None）。このヘッドの版は「混在の疑い」を判定しない
 - 学習画像全体の重み（global_weight）は使わない（統合の重みを学習する）
 """
@@ -158,13 +163,23 @@ class ViewHeadWeights:
     layers: list[dict[str, np.ndarray]] = field(default_factory=list)
     ln_g: np.ndarray | None = None
     ln_b: np.ndarray | None = None
+    # mvt の推論用に組み直した torch のモジュール（_TorchForward）。保存しない。項目のない旧版はクラスの既定値 None を読む
+    _torch: Any = field(default=None, init=False, repr=False, compare=False)
+
+    def __getstate__(self) -> dict[str, Any]:
+        state = self.__dict__.copy()
+        state.pop("_torch", None)  # torch のオブジェクト（CUDA のテンソルを含む）を成果物に入れない
+        return state
 
     @property
     def n_classes(self) -> int:
         return int(self.b_out.shape[0])
 
     def image_proba(self, x: np.ndarray, mask: np.ndarray, boxes: np.ndarray | None = None) -> np.ndarray:
-        """x: (B, V, D)（位置 0 が全体）、mask: (B, V) の有効位置、boxes: (B, V, 4)。形状 (B, K) の確率。"""
+        """numpy の順伝播。x: (B, V, D)（位置 0 が全体）、mask: (B, V) の有効位置、boxes: (B, V, 4)。形状 (B, K) の確率。
+
+        mvt は推論に使わない（`ViewImageHead` が torch で計算する）。torch との一致を確かめる基準。
+        """
         m = np.asarray(mask, dtype=bool)
         xs = (np.asarray(x, dtype=np.float32) - self.mean) / self.std
         h = _gelu(xs @ self.w_in + self.b_in)  # (B, V, E)
@@ -231,12 +246,29 @@ def pad_views(inputs: Sequence[HeadInput], with_tiles: bool, coords: bool) -> tu
 
 
 class ViewImageHead:
-    """ViewHeadWeights を ClassifierHead として使う。ビュー別の確率は出さない（混在の疑いを判定しない）。"""
+    """ViewHeadWeights を ClassifierHead として使う。ビュー別の確率は出さない（混在の疑いを判定しない）。
 
-    def __init__(self, kind: str, weights: ViewHeadWeights) -> None:
+    mvt は torch で推論する。device が None なら CUDA があれば CUDA。
+    """
+
+    def __init__(self, kind: str, weights: ViewHeadWeights, device: str | None = None) -> None:
         self.kind = kind
         self.weights = weights
         self.feature_format = feature_format(kind)
+        self.device = device
+
+    def _proba(self, x: np.ndarray, mask: np.ndarray, boxes: np.ndarray | None) -> np.ndarray:
+        if self.weights.pool != "mvt":
+            return self.weights.image_proba(x, mask, boxes)
+        fw = _torch_forward(self.weights, self.device)
+        try:
+            return fw.proba(x, mask, boxes)
+        except fw.torch.cuda.OutOfMemoryError:
+            if fw.device == "cpu":
+                raise
+            log.warning("タイル統合ヘッドの推論で VRAM が不足したため、以降は CPU で計算する")
+            fw.torch.cuda.empty_cache()
+            return _torch_forward(self.weights, "cpu").proba(x, mask, boxes)
 
     def predict_images(
         self, inputs: Sequence[HeadInput], global_weight: float, with_tiles: bool
@@ -245,12 +277,12 @@ class ViewImageHead:
         for i in range(0, len(inputs), PREDICT_CHUNK):
             chunk = inputs[i : i + PREDICT_CHUNK]
             x, mask, boxes = pad_views(chunk, with_tiles, self.weights.coords)
-            for p in self.weights.image_proba(x, mask, boxes):
+            for p in self._proba(x, mask, boxes):
                 out.append(HeadOutput(p, None))
         return out
 
 
-# --------------------------------------------------------------------------- torch 学習
+# --------------------------------------------------------------------------- torch（学習と mvt の推論）
 def _net(torch: Any, pool: str, coords: bool, dim: int, n_classes: int) -> Any:
     nn = torch.nn
     f = torch.nn.functional
@@ -316,6 +348,90 @@ def _net(torch: Any, pool: str, coords: bool, dim: int, n_classes: int) -> Any:
             return self.out(self.drop(z))
 
     return Net()
+
+
+def from_weights(torch: Any, w: ViewHeadWeights) -> Any:
+    """numpy の重みから `_net` を組み直す（`to_weights` の逆）。キーの過不足は load_state_dict が例外にする。"""
+
+    def t(a: np.ndarray | None, transpose: bool = False) -> Any:
+        assert a is not None
+        arr = np.asarray(a, dtype=np.float32)
+        return torch.tensor(arr.T if transpose else arr)
+
+    sd: dict[str, Any] = {
+        "inp.weight": t(w.w_in, True),
+        "inp.bias": t(w.b_in),
+        "out.weight": t(w.w_out, True),
+        "out.bias": t(w.b_out),
+    }
+    if w.pool == "attn":
+        sd.update(
+            {
+                "att_v.weight": t(w.att_v, True),
+                "att_v.bias": t(w.att_bv),
+                "att_u.weight": t(w.att_u, True),
+                "att_u.bias": t(w.att_bu),
+                "att_w.weight": t(w.att_w)[None, :],
+                "att_w.bias": torch.tensor([w.att_bw], dtype=torch.float32),
+            }
+        )
+    if w.pool == "mvt":
+        sd.update({"cls": t(w.cls), "type_emb": t(w.type_emb), "ln.weight": t(w.ln_g), "ln.bias": t(w.ln_b)})
+        if w.coords:
+            sd.update({"xy.weight": t(w.w_xy, True), "xy.bias": t(w.b_xy)})
+        for i, ly in enumerate(w.layers):
+            p = f"blocks.{i}."
+            for ln in ("ln1", "ln2"):
+                sd[f"{p}{ln}.weight"], sd[f"{p}{ln}.bias"] = t(ly[f"{ln}_g"]), t(ly[f"{ln}_b"])
+            for mod, key in (("qkv", "qkv"), ("o", "o"), ("fc1", "1"), ("fc2", "2")):
+                sd[f"{p}{mod}.weight"], sd[f"{p}{mod}.bias"] = t(ly[f"w_{key}"], True), t(ly[f"b_{key}"])
+    model = _net(torch, w.pool, w.coords, int(w.w_in.shape[0]), w.n_classes)
+    model.load_state_dict(sd, strict=True)
+    return model.eval()
+
+
+class _TorchForward:
+    """推論用に組み直したモジュールと標準化の統計（device 上）。順伝播は学習（`_train`）と同じ入力の作り方をする。"""
+
+    def __init__(self, torch: Any, w: ViewHeadWeights, device: str) -> None:
+        self.torch = torch
+        self.device = device
+        self.model = from_weights(torch, w).to(device)
+        self.mean = torch.tensor(np.asarray(w.mean, dtype=np.float32), device=device)
+        self.std = torch.tensor(np.asarray(w.std, dtype=np.float32), device=device)
+
+    def proba(self, x: np.ndarray, mask: np.ndarray, boxes: np.ndarray | None) -> np.ndarray:
+        torch = self.torch
+        with torch.inference_mode():
+            xt = torch.from_numpy(np.ascontiguousarray(x, dtype=np.float32)).to(self.device)
+            mt = torch.from_numpy(np.ascontiguousarray(mask, dtype=bool)).to(self.device)
+            bt = (
+                torch.from_numpy(np.ascontiguousarray(boxes, dtype=np.float32)).to(self.device)
+                if boxes is not None
+                else None
+            )
+            xt = torch.where(mt[..., None], (xt - self.mean) / self.std, torch.zeros_like(xt))  # 埋め草は 0（_train と同じ）
+            logits = self.model(xt, mt, bt)
+            out: np.ndarray = torch.softmax(logits.double(), dim=1).cpu().numpy()
+        return out
+
+
+def _import_torch() -> Any:
+    try:
+        import torch
+    except Exception as e:  # 未導入のほか、壊れた導入（共有ライブラリの読み込み失敗など）も同じ扱い
+        raise AppError("MODEL_NOT_READY", "torch is required to run this model (install the ml dependency group)") from e
+    return torch
+
+
+def _torch_forward(w: ViewHeadWeights, device: str | None) -> _TorchForward:
+    """重みのインスタンスに持つ推論用モジュール。なければ組み直す。device を指定して違えば作り直す。"""
+    fw: _TorchForward | None = w._torch
+    if fw is None or (device is not None and fw.device != device):
+        torch = _import_torch()
+        fw = _TorchForward(torch, w, device or ("cuda" if torch.cuda.is_available() else "cpu"))
+        w._torch = fw
+    return fw
 
 
 def _arr(t: Any) -> np.ndarray:

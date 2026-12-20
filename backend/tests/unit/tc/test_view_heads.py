@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pickle
+import sys
 from pathlib import Path
 from typing import get_args
 
@@ -65,6 +67,65 @@ def test_numpy_forward_matches_torch_with_padding(kind: str) -> None:
         logits = model(xt, torch.from_numpy(mask), torch.from_numpy(boxes) if boxes is not None else None)  # type: ignore[operator]
     want = torch.softmax(logits.double(), dim=1).numpy()
     assert np.allclose(w.image_proba(x, mask, boxes), want, atol=1e-5)
+
+
+@pytest.mark.parametrize("kind", list(vh.VIEW_KINDS))
+def test_from_weights_restores_the_trained_module(kind: str) -> None:
+    """numpy の重みから組み直した `_net` は、元のモジュールと同じパラメータを持つ（to_weights の逆）。"""
+    (model, _, _), w = _model(kind)
+    got, want = vh.from_weights(torch, w).state_dict(), model.state_dict()  # type: ignore[attr-defined]
+    assert got.keys() == want.keys()
+    assert all(torch.equal(got[k], want[k]) for k in want)
+
+
+MVT_KINDS = [k for k, (pool, _) in vh.VIEW_KINDS.items() if pool == "mvt"]
+
+
+def _torch_matches_numpy(kind: str, device: str, atol: float) -> None:
+    _, w = _model(kind)
+    inputs = _inputs(np.random.default_rng(5), (0, 4, 6, 8, 2))
+    got = np.stack([o.image_proba for o in vh.ViewImageHead(kind, w, device).predict_images(inputs, 0.5, True)])
+    assert w._torch is not None and w._torch.device == device and not w._torch.model.training
+    x, mask, boxes = vh.pad_views(inputs, True, w.coords)
+    assert np.allclose(got, w.image_proba(x, mask, boxes), atol=atol)
+
+
+@pytest.mark.parametrize("kind", MVT_KINDS)
+def test_mvt_inference_uses_torch_and_matches_numpy(kind: str) -> None:
+    """mvt の推論は重みから組み直した torch のモジュールで行い、numpy の順伝播と一致する。組み直したモジュールは保存しない。"""
+    _torch_matches_numpy(kind, "cpu", 1e-5)
+    _, w = _model(kind)
+    head = vh.ViewImageHead(kind, w)
+    inputs = _inputs(np.random.default_rng(6), (3, 0))
+    before = [o.image_proba for o in head.predict_images(inputs, 0.5, True)]
+    assert w._torch is not None and w._torch.device == "cpu"  # CUDA がなければ CPU（_cpu で CUDA を隠している）
+    blob = pickle.dumps(w)
+    assert b"torch" not in blob
+    loaded = pickle.loads(blob)
+    assert loaded._torch is None
+    after = [o.image_proba for o in vh.ViewImageHead(kind, loaded).predict_images(inputs, 0.5, True)]
+    assert all(np.allclose(a, b, atol=1e-6) for a, b in zip(before, after, strict=True))
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("kind", MVT_KINDS)
+def test_mvt_inference_on_cuda_matches_numpy(kind: str) -> None:
+    _torch_matches_numpy(kind, "cuda", 1e-4)
+
+
+def test_mvt_without_torch_is_model_not_ready(monkeypatch: pytest.MonkeyPatch) -> None:
+    """torch を import できなければ mvt は MODEL_NOT_READY（numpy に切り替えない）。mean・attn は numpy のまま動く。"""
+    inputs = _inputs(np.random.default_rng(7), (2,))
+    heads = {kind: vh.ViewImageHead(kind, _model(kind)[1]) for kind in vh.VIEW_KINDS}  # 重みは torch があるうちに作る
+    monkeypatch.setitem(sys.modules, "torch", None)  # import torch が ImportError になる
+    for kind, (pool, _) in vh.VIEW_KINDS.items():
+        head = heads[kind]
+        if pool == "mvt":
+            with pytest.raises(AppError) as e:
+                head.predict_images(inputs, 0.5, True)
+            assert e.value.code == "MODEL_NOT_READY"
+        else:
+            assert head.predict_images(inputs, 0.5, True)[0].image_proba.shape == (K,)
 
 
 @pytest.mark.parametrize("kind", list(vh.VIEW_KINDS))

@@ -198,8 +198,8 @@ export function SettingsPage() {
           </Field>
           <details className="mt-2">
             <summary className="cursor-pointer text-muted">詳細</summary>
-            <Field label="タイルを学習にも使う">
-              <input aria-label="タイルを学習にも使う" type="checkbox" checked={c.train_with_tiles ?? false} onChange={(e) => update((s) => ({ ...s, classifier: { ...s.classifier, train_with_tiles: e.target.checked } }))} />
+            <Field label="タイルも学習に使う">
+              <input aria-label="タイルも学習に使う" type="checkbox" checked={c.train_with_tiles ?? false} onChange={(e) => update((s) => ({ ...s, classifier: { ...s.classifier, train_with_tiles: e.target.checked } }))} />
             </Field>
             <Field label="全体ビューの重み">
               <NumInput label="全体ビューの重み" value={c.global_weight} min={0} max={1} step={0.05} onChange={(v) => update((s) => ({ ...s, classifier: { ...s.classifier, global_weight: v } }))} />

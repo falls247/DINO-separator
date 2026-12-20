@@ -11,6 +11,7 @@ import { useJob } from '../../hooks/useJob';
 import { toast, useUi } from '../../stores';
 import { ConfusionMatrix } from './Confusion';
 import { HeadDescription, headLabel, HeadSelect } from './HeadSelect';
+import { TileDescription, tileLabel, TileToggle } from './TileToggle';
 import { holdRate } from './holdRate';
 import { TargetTable } from './TargetTable';
 import { ThresholdChart } from './ThresholdChart';
@@ -81,6 +82,7 @@ export function TrainingPage() {
                 {running ? '学習中…' : '学習を開始'}
               </Button>
               <HeadSelect disabled={running || start.isPending} />
+              <TileToggle disabled={running || start.isPending} />
               {job && !finished && !isTerminal(job) && <CancelJobButton job={job} />}
               <span className="text-xs text-muted">
                 {s?.last_model_version != null ? `前回の版：${s.last_model_version}` : '未学習'}
@@ -88,6 +90,7 @@ export function TrainingPage() {
               </span>
             </div>
             <HeadDescription className="mt-2" />
+            <TileDescription className="mt-1" />
             {job && !finished && <JobProgress job={job} via={via} />}
             {!running && (finished ?? latest.data) && <LastJobResult job={(finished ?? latest.data) as Job} />}
           </Card>
@@ -170,7 +173,10 @@ function History({ selected, onSelect }: { selected: number | null; onSelect: (v
               <div className="text-[11px] text-muted tnum">
                 {new Date(m.created_at).toLocaleString('ja-JP', { dateStyle: 'short', timeStyle: 'short' })}・{m.n_images.toLocaleString()} 枚・正解率 {pct(m.accuracy, 1)}
               </div>
-              <div className="text-[11px] text-muted">学習方法：{headLabel(m.head)}</div>
+              <div className="text-[11px] text-muted">
+                学習方法：{headLabel(m.head)}
+                {tileLabel(m.train_with_tiles) && `・${tileLabel(m.train_with_tiles)}`}
+              </div>
               {!m.usable && <div className="text-[11px] text-danger">{m.unusable_reason}</div>}
             </button>
             <Button disabled={m.active || !m.usable || activate.isPending} onClick={() => activate.mutate(m.version)} className="!px-2 !py-0.5 text-xs">
@@ -190,7 +196,7 @@ function Evaluation({ version }: { version: number }) {
   if (isPending || !data) return <Card title="評価結果"><p className="text-muted">読み込み中…</p></Card>;
   const m = data.metrics;
   return (
-    <Card title={`評価結果（版 ${data.version}）`} actions={<span className="text-xs text-muted tnum">学習方法：{headLabel(m.head)}・{m.cv_folds} 分割交差検証・{m.n_samples.toLocaleString()} 枚・{m.duration_sec.toFixed(1)} 秒</span>}>
+    <Card title={`評価結果（版 ${data.version}）`} actions={<span className="text-xs text-muted tnum">学習方法：{headLabel(m.head)}・{tileLabel(m.train_with_tiles) && `${tileLabel(m.train_with_tiles)}・`}{m.cv_folds} 分割交差検証・{m.n_samples.toLocaleString()} 枚・{m.duration_sec.toFixed(1)} 秒</span>}>
       <p className="mb-3 rounded-md bg-warn-soft px-3 py-2 text-xs text-warn">
         似通った画像（出どころが同じものなど）が学習と検証に分かれるため、これらの数値は実際の分類の実力より高く出ることがある。
       </p>

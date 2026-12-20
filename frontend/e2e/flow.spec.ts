@@ -114,7 +114,7 @@ test('学習方法：パッチを使う方法を選ぶとパッチ格子を出�
   await expect(head).toHaveValue('mlp');
   await expect(page.getByRole('combobox', { name: 'パッチ格子' })).toHaveCount(0);
 
-  await head.selectOption({ label: '画像の細部（パッチ）から注目する所を選んで判定' });
+  await head.selectOption({ label: 'Cross-Attention Transformer（1層）・分類にも torch' });
   await expect(head).toHaveValue('patch_xattn');
   const grid = page.getByRole('combobox', { name: 'パッチ格子' });
   await expect(grid).toHaveValue('16');
@@ -135,5 +135,5 @@ test('学習方法：パッチを使う方法を選ぶとパッチ格子を出�
   // 学習すると、版の記録に学習方法とパッチ格子が出る
   await page.getByRole('button', { name: '学習を開始' }).click();
   await expect(page.getByText(/完了：版 \d+ を使用中にした/)).toBeVisible();
-  await expect(page.getByText(/学習方法：画像の細部（パッチ）から注目する所を選んで判定・タイル：なし・パッチ格子：8×8/).first()).toBeVisible();
+  await expect(page.getByText(/学習方法：Cross-Attention Transformer（1層）・タイル：なし・パッチ格子：8×8/).first()).toBeVisible();
 });

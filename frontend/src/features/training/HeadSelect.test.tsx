@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ALL_HEADS, HEAD_LABEL, HeadDescription, headLabel, HeadSelect, patchLabel } from './HeadSelect';
+import { ALL_HEADS, HEAD_GROUPS, HeadDescription, headLabel, headOptionLabel, HeadSelect, patchLabel } from './HeadSelect';
 
 const settings = (classifier: Record<string, unknown>) => ({
   settings: { classifier: { top_k: 3, patch_grid: 16, ...classifier }, training: { excluded: [] } },
@@ -52,21 +52,36 @@ describe('学習方法の選択欄', () => {
     const select = screen.getByRole('combobox', { name: '学習方法' }) as HTMLSelectElement;
     await waitFor(() => expect(select.disabled).toBe(false));
     expect(select.value).toBe('mlp');
-    // 選択肢は方式の中身で呼ぶ（「比較実験」などの仮の名前や、説明のない略称を使わない）
+    // 選択肢はモデルの方式名を先頭に出す（「比較実験」などの仮の名前を使わない）。分類にも torch が要る方法はそのことを付ける
     const texts = Array.from(select.options).map((o) => o.text);
-    expect(texts).toEqual(ALL_HEADS.map((h) => HEAD_LABEL[h]));
-    expect(texts.some((t) => /比較実験|MLP|Transformer|Attention/.test(t))).toBe(false);
-    expect(Array.from(select.querySelectorAll('optgroup')).map((g) => g.label)).toHaveLength(3);
-    expect(screen.getByText(/1つのニューラルネットで一度に見分ける/)).toBeTruthy();
+    expect(texts).toEqual(ALL_HEADS.map(headOptionLabel));
+    expect(texts.some((t) => /比較実験/.test(t))).toBe(false);
+    expect(texts).toEqual([
+      'MLP（既定）',
+      'ロジスティック回帰（2段階）',
+      '平均プーリング＋線形',
+      'Attention MIL（ゲート付き）',
+      'Transformer（Multi-View、2層）・分類にも torch',
+      'Transformer（Multi-View＋タイル座標、2層）・分類にも torch',
+      'パッチ平均＋線形・分類にも torch',
+      'Cross-Attention Transformer（1層）・分類にも torch',
+      'Cross-Attention Transformer（2層）・分類にも torch',
+    ]);
+    // まとまりの見出しは入力の単位で分ける
+    expect(Array.from(select.querySelectorAll('optgroup')).map((g) => g.label)).toEqual(HEAD_GROUPS.map((g) => g.label));
+    expect(HEAD_GROUPS.map((g) => g.label.split('（')[0])).toEqual(['入力：全体画像の特徴', '入力：全体画像＋タイル', '入力：パッチ']);
+    // 方式名だけで分からないので、要約と説明を名前の下に常に出す
+    expect(screen.getByText(/すべての振り分け先を一度に判定。.*1つのニューラルネット（MLP：多層パーセプトロン/)).toBeTruthy();
+    expect(screen.getByText(/全体とタイルを見比べて判定。/)).toBeTruthy();
     expect(screen.getByText(/まず分類対象（最上位のフォルダ）を見分け/)).toBeTruthy();
     expect(screen.getByText(/8 個の「注目」で選び出して判定する/)).toBeTruthy();
-    expect(screen.getByText('一括判定（ニューラルネット）（選択中）')).toBeTruthy();
+    expect(screen.getByText('MLP（既定）（選択中）')).toBeTruthy();
     expect(screen.getByText(/この環境では GPU を使えない/)).toBeTruthy();
     fireEvent.change(select, { target: { value: 'logreg' } });
     await waitFor(() => expect(f.mock.calls.some((c) => (c[1] as RequestInit | undefined)?.method === 'PUT')).toBe(true));
     expect(sentClassifier(f)).toEqual({ top_k: 3, patch_grid: 16, head: 'logreg' }); // 他の設定値は保ったまま送る
     await waitFor(() => expect(select.value).toBe('logreg'));
-    expect(screen.getByText('2段階判定（ロジスティック回帰）（選択中）')).toBeTruthy();
+    expect(screen.getByText('ロジスティック回帰（2段階）（選択中）')).toBeTruthy();
   });
 
   it('パッチを使う方法では、パッチ格子の選択欄と容量の目安を出し、選ぶと classifier.patch_grid を保存する', async () => {
@@ -86,7 +101,7 @@ describe('学習方法の選択欄', () => {
   it('既定の方法ではパッチ格子の欄を出さない', async () => {
     mockFetch({ head: 'mlp' });
     renderIt(false);
-    await screen.findByText('一括判定（ニューラルネット）（選択中）');
+    await screen.findByText('MLP（既定）（選択中）');
     expect(screen.queryByRole('combobox', { name: 'パッチ格子' })).toBeNull();
   });
 
@@ -106,12 +121,12 @@ describe('学習方法の選択欄', () => {
     expect(select.disabled).toBe(true);
   });
 
-  it('版の学習方法の表示名。学習方法を記録していない古い版は2段階判定と表示する', () => {
-    expect(headLabel(null)).toBe('2段階判定（ロジスティック回帰）');
-    expect(headLabel(undefined)).toBe('2段階判定（ロジスティック回帰）');
-    expect(headLabel('mlp')).toBe('一括判定（ニューラルネット）');
-    expect(headLabel('view_attn')).toBe('全体とタイルに重みを付けて判定');
-    expect(headLabel('patch_xattn')).toBe('画像の細部（パッチ）から注目する所を選んで判定');
+  it('版の学習方法の表示名。学習方法を記録していない古い版はロジスティック回帰と表示する。torch の注記は付けない', () => {
+    expect(headLabel(null)).toBe('ロジスティック回帰（2段階）');
+    expect(headLabel(undefined)).toBe('ロジスティック回帰（2段階）');
+    expect(headLabel('mlp')).toBe('MLP（既定）');
+    expect(headLabel('view_attn')).toBe('Attention MIL（ゲート付き）');
+    expect(headLabel('patch_xattn')).toBe('Cross-Attention Transformer（1層）');
     expect(patchLabel(16)).toBe('パッチ格子：16×16');
     expect(patchLabel(null)).toBeNull();
   });

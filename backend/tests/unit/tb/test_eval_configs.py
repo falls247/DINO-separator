@@ -129,3 +129,44 @@ def test_eval_script_compares_view_heads(
     run = json.loads(next((work / "eval_runs").glob("*.json")).read_text("utf-8"))["runs"]
     assert run[0]["split"]["seed"] == 3 and run[1]["split"]["seed"] == 0
     assert set(run[0]["result"]["recall"]) == set(COLORS)
+
+
+def test_eval_script_rejects_invalid_patch_configs(tmp_path: Path) -> None:
+    for cfg in ({"name": "a", "head": "patch_xattn"},  # パッチ格子なし
+                {"name": "a", "head": "patch_xattn", "patch_grid": 16, "train_with_tiles": True},  # タイルは作らない
+                {"name": "a", "patch_grid": -1}, {"name": "a", "patch_grid": True}):
+        path = tmp_path / "c.json"
+        path.write_text(json.dumps([cfg]))
+        with pytest.raises(SystemExit):
+            ev.load_configs(path)
+
+
+def test_eval_script_compares_patch_heads(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """パッチ特徴のヘッドを全体画像だけの MLP と比べられる。容量・読み込み時間・パッチ数の列が埋まり、格子の形を記録する。"""
+    torch = pytest.importorskip("torch")
+    from app.ml import patch_heads
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(patch_heads, "EPOCHS", 20)
+    monkeypatch.setattr(patch_heads, "MIN_STEPS", 20)
+    lib, kind = tmp_path / "lib", tmp_path / "kind"
+    _make_tree(lib, 8, 0)
+    _make_tree(kind, 2, 1)
+    cfgs = tmp_path / "c.json"
+    cfgs.write_text(json.dumps([
+        {"name": "mlp", "head": "logreg"},
+        {"name": "xattn", "head": "patch_xattn", "patch_grid": 16},
+    ]))
+    work, out = tmp_path / "work", tmp_path / "out.csv"
+    assert ev.main([str(lib), "--configs", str(cfgs), "--work-dir", str(work), "--kind", f"k={kind}", "--fake",
+                    "--format", "csv", "--output", str(out)]) == 0
+    rows = [line.split(",") for line in out.read_text("utf-8-sig").splitlines()]
+    got = {r[0]: dict(zip(rows[0], r, strict=True)) for r in rows[1:]}
+    x = got["xattn"]
+    assert x["error"] == "" and float(x["accuracy"]) > 0.8 and int(x["extracted"]) == 24  # 別キャッシュ。評価用フォルダは抽出しない
+    assert float(x["feat_kb"]) > float(got["mlp"]["feat_kb"]) > 0 and float(x["load_ms"]) > 0
+    assert float(x["patch_tokens"]) == 14 * 16 and got["mlp"]["patch_tokens"] == ""  # 80×64 → 288×224 → 14×18 → 14×16
+    assert float(x["infer_ms"]) > 0 and int(x["train_steps"]) > 0 and float(x["rss_mb"]) > 0
+    assert x["kind:k"] == "" and got["mlp"]["kind:k"] != ""  # パッチ特徴のヘッドは SklearnPredictor で分類できない
+    run = json.loads(next((work / "eval_runs").glob("*.json")).read_text("utf-8"))["runs"]
+    assert run[1]["result"]["patch_grids"] == {"14x16": 24} and "patch=16:f16" in run[1]["feature_signature"]

@@ -26,8 +26,11 @@ JobStateName = Literal["queued", "running", "succeeded", "failed"]
 JobPhaseName = Literal["scan", "extract", "fit", "evaluate", "predict"]
 Stage2Method = Literal["logreg", "knn", "none", "mlp"]
 HeadName = Literal["mlp", "logreg"]  # 学習方法。mlp：全振り分け先の一括判定（ニューラルネット）、logreg：分類対象→振り分け先の2段階判定（ロジスティック回帰）
-# 版に記録される学習方法。HeadName に、設定からは選べない比較実験用のタイル統合ヘッド（eval_configs で学習）を足したもの
-HeadKind = Literal["mlp", "logreg", "view_mean", "view_attn", "view_mvt", "view_mvt_xy"]
+# 版に記録される学習方法。HeadName に、設定からは選べない比較実験用のヘッド（eval_configs で学習）を足したもの。
+# view_*：タイル統合ヘッド（Issue #20）、patch_*：パッチ特徴のヘッド（Issue #21）
+HeadKind = Literal[
+    "mlp", "logreg", "view_mean", "view_attn", "view_mvt", "view_mvt_xy", "patch_mean", "patch_xattn", "patch_xattn2"
+]
 
 
 class ErrorResponse(BaseModel):

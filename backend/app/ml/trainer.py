@@ -5,6 +5,8 @@
   - "mlp"：振り分け先を直接分類する MLP（`mlp_head.py`）。分類対象の確率は振り分け先の確率の和
   - "view_*"：全体とタイルを画像1枚の入力として統合するヘッド（`view_heads.py`、Issue #20 の比較実験。
     設定画面からは選べない）。評価の流れは MLP と同じ `_fit_flat`
+  - "patch_*"：全体画像の CLS とパッチ格子を使うヘッド（`patch_heads.py`、Issue #21 の比較実験。パッチつきの特徴
+    ストアの特徴が必要で、設定画面からは選べない）。評価の流れは `_fit_flat`
   - "logreg"：第1段は分類対象のロジスティック回帰、第2段は分類対象ごとの振り分け先（logreg / knn / none）
 - 成果物は `ClassifierArtifact` を joblib で `model.joblib` に保存する。Predictor も同じクラスを使う
 - 評価は層化 K 分割 CV（画像単位。タイルは親画像と同じ分割に入れ、漏れを防ぐ）
@@ -59,6 +61,15 @@ from app.ml.mlp_head import (
     mlp_config,
     torch_available,
 )
+from app.ml.patch_heads import (
+    PATCH_KINDS,
+    PatchHeadWeights,
+    PatchImageHead,
+    fit_patch_head,
+    patch_config,
+)
+from app.ml.patch_heads import effective_epochs as patch_epochs
+from app.ml.patch_heads import train_steps as patch_train_steps
 from app.ml.view_heads import (
     VIEW_KINDS,
     ViewHeadWeights,
@@ -85,7 +96,7 @@ LOTO_TEST_PER_TARGET = 100
 LOTO_GROUPS = 5  # MLP の分類対象抜き検証で、分類対象を分ける組の数（組ごとに1回学習する）
 BLAS_THREADS = max(1, min(4, os.cpu_count() or 1))  # 多すぎると lbfgs が遅くなる（実測）
 RANK_TARGETS = 3  # 振り分け先の候補を作るとき、第2段を適用する分類対象の数の下限
-HEADS = ("mlp", "logreg", *VIEW_KINDS)
+HEADS = ("mlp", "logreg", *VIEW_KINDS, *PATCH_KINDS)
 
 
 # --------------------------------------------------------------------------- model
@@ -144,6 +155,7 @@ class ClassifierArtifact:
     head_config: dict[str, Any] | None = None
     feature_format: str | None = None
     view: ViewHeadWeights | None = None  # head が VIEW_KINDS のときの重み
+    patch: PatchHeadWeights | None = None  # head が PATCH_KINDS のときの重み
 
     def ref32(self) -> np.ndarray:
         return self.ref.astype(np.float32)
@@ -155,6 +167,8 @@ class ClassifierArtifact:
                 return MlpImageHead(self.mlp)
             if self.head in VIEW_KINDS and self.view is not None:
                 return ViewImageHead(self.head, self.view)
+            if self.head in PATCH_KINDS and self.patch is not None:
+                return PatchImageHead(self.head, self.patch)
         raise AppError("MODEL_NOT_READY", f"model artifact is incomplete or unsupported: {self.head}")
 
     def required_features(self) -> str:
@@ -277,6 +291,11 @@ def _fit_lr(c: float, x: np.ndarray, y: np.ndarray) -> LogisticRegression:
     return clf
 
 
+def _flat(grid: np.ndarray) -> np.ndarray:
+    """パッチ格子 (h, w, H) を行優先の列 (h * w, H) に。メモリマップは読まずに形だけ変える。"""
+    return grid.reshape(-1, grid.shape[-1])
+
+
 def _percentile(values: np.ndarray, q: float, default: float) -> float:
     return float(np.percentile(values, q)) if values.size else default
 
@@ -284,7 +303,7 @@ def _percentile(values: np.ndarray, q: float, default: float) -> float:
 class _Image:
     """学習に使う1画像。"""
 
-    __slots__ = ("abs_path", "dest", "g", "idx", "sha", "target", "tiles")
+    __slots__ = ("abs_path", "cls", "dest", "g", "idx", "patches", "sha", "target", "tiles")
 
     def __init__(self, idx: int, s: TrainingSample, f: ImageFeatures) -> None:
         self.idx = idx
@@ -297,6 +316,8 @@ class _Image:
         self.tiles = (
             t.reshape(-1, self.g.shape[0]) if t.size else np.zeros((0, self.g.shape[0]), np.float32)
         )
+        self.cls = f.cls_vec  # パッチつきの特徴ストアの特徴だけが持つ。patches はメモリマップのまま持つ（コピーしない）
+        self.patches = f.patches
 
     def rows(self) -> np.ndarray:
         return np.vstack([self.g[None, :], self.tiles]) if len(self.tiles) else self.g[None, :]
@@ -362,7 +383,21 @@ class SklearnTrainer:
         return images, warns
 
     def _head_inputs(self, images: Sequence[_Image], kind: str, use_tiles: bool) -> list[HeadInput]:
-        """画像ごとのヘッドの入力。座標を使うヘッドでは、画像の大きさから preprocess と同じ格子の座標を足す。"""
+        """画像ごとのヘッドの入力。座標を使うヘッドでは、画像の大きさから preprocess と同じ格子の座標を足す。
+
+        パッチ特徴のヘッドでは CLS と全体画像のパッチ列 (h * w, H) を渡す（タイルは使わない）。
+        """
+        if kind in PATCH_KINDS:
+            if use_tiles:
+                raise AppError("JOB_FAILED", "patch heads use the whole image only; set train_with_tiles to false")
+            out = []
+            for im in images:
+                if im.cls is None or im.patches is None:
+                    raise AppError(
+                        "JOB_FAILED", f"patch features are required (feature store with patch_grid): {im.abs_path}"
+                    )
+                out.append(HeadInput(im.g, im.tiles, patches=[_flat(im.patches)], cls_vec=im.cls))
+            return out
         if kind not in VIEW_KINDS or not VIEW_KINDS[kind][1] or not use_tiles:
             return [HeadInput(im.g, im.tiles) for im in images]
         s = self._s
@@ -852,6 +887,8 @@ class SklearnTrainer:
             return len(idxs) + (int(n_tiles[idxs].sum()) if use_tiles else 0)
 
         def epochs_for(idxs: np.ndarray) -> int:
+            if kind in PATCH_KINDS:
+                return patch_epochs(len(idxs))
             if kind != "mlp":
                 return view_epochs(len(idxs))
             return effective_epochs(mlp_rows(idxs), base_epochs)
@@ -883,6 +920,16 @@ class SklearnTrainer:
 
         def fit_head(idxs: np.ndarray, report: bool) -> ClassifierHead:
             on_epoch = (lambda: tick("fit")) if report else None
+            if kind in PATCH_KINDS:
+                return fit_patch_head(
+                    kind,
+                    [inputs[int(i)] for i in idxs],
+                    y_c[idxs],
+                    len(classes),
+                    epochs=epochs_for(idxs),
+                    seed=SEED,
+                    on_epoch=on_epoch,
+                )
             if kind != "mlp":
                 return fit_view_head(
                     kind,
@@ -986,6 +1033,8 @@ class SklearnTrainer:
             rows_all = mlp_rows(all_idx)
             steps = epochs_for(all_idx) * max(1, -(-rows_all // MLP_BATCH))
             head_config = {**mlp_config(), "train_steps": steps}
+        elif kind in PATCH_KINDS:
+            head_config = {**patch_config(kind), "train_steps": patch_train_steps(n)}
         else:
             head_config = {**view_config(kind), "train_steps": view_train_steps(n)}
         artifact = ClassifierArtifact(
@@ -1005,6 +1054,7 @@ class SklearnTrainer:
             head_config=head_config,
             feature_format=final.feature_format,
             view=final.weights if isinstance(final, ViewImageHead) else None,
+            patch=final.weights if isinstance(final, PatchImageHead) else None,
         )
         return self._finish(
             artifact,

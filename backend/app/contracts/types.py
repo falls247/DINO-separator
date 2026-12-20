@@ -64,6 +64,9 @@ class ImageRef:
 class ImageFeatures:
     global_vec: np.ndarray  # 形状 (D,)、L2 正規化済み
     tile_vecs: np.ndarray  # 形状 (T, D)、L2 正規化済み。T は 0 以上
+    # パッチ特徴（Issue #21 の比較実験。特徴ストアをパッチつきで作ったときだけ入る。既定は None）
+    cls_vec: np.ndarray | None = None  # 形状 (H,)、CLS トークンだけを L2 正規化したもの
+    patches: np.ndarray | None = None  # 形状 (h, w, H)、全体ビューのパッチ格子（レジスター除外、プーリング後、float16）
 
 
 @dataclass(frozen=True)

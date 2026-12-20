@@ -1,6 +1,6 @@
 """分類ヘッドの共通インターフェース（TC）。学習の評価と推論が、同じ「画像1枚の確率」の計算を呼ぶ。
 
-- 入力 `HeadInput`：全体特徴、可変長のタイル特徴。座標・パッチ・有効位置マスクは任意（今の MLP は使わない。
+- 入力 `HeadInput`：全体特徴、可変長のタイル特徴。座標・パッチ・有効位置マスク・CLS は任意（今の MLP は使わない。
   後続のヘッドが使う拡張点で、必要とする特徴の形式は `ClassifierHead.feature_format` で宣言する）
 - 出力 `HeadOutput`：画像単位の確率 `image_proba` と、ビュー（タイル）別の確率 `view_proba`。
   `view_proba` が None のヘッドは「混在の疑い」を判定しない（`detect_mixed` が空を返す）
@@ -17,7 +17,8 @@ import numpy as np
 
 from app.ml.mlp_head import MlpHead
 
-# 特徴の形式。ImageFeatures（全体 + タイル）は FEATURES_GLOBAL_TILES。パッチ等を持つ形式は後続で足す
+# 特徴の形式。ImageFeatures（全体 + タイル）は FEATURES_GLOBAL_TILES。タイル座標つき（view_heads）と
+# パッチつき（patch_heads）は、既定の特徴ストアが渡せないので PROVIDED_FEATURES に入れない
 FEATURES_GLOBAL_TILES = "global+tiles"
 PROVIDED_FEATURES = frozenset({FEATURES_GLOBAL_TILES})  # 今の特徴ストアが渡せる形式
 
@@ -29,6 +30,7 @@ class HeadInput:
     tile_boxes: np.ndarray | None = None  # (T, 4) 座標（任意）
     patches: Sequence[np.ndarray] | None = None  # 全体＋タイルごとの (P, D)（任意）
     patch_mask: Sequence[np.ndarray] | None = None  # 各パッチの有効位置 (P,)（任意）
+    cls_vec: np.ndarray | None = None  # (D,) CLS トークンだけの特徴（任意。パッチ特徴のヘッドが使う）
 
     def rows(self) -> np.ndarray:
         """全体ビュー、タイルの順に積んだ (1 + T, D)。"""

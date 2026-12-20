@@ -3853,7 +3853,10 @@
                   "view_mean",
                   "view_attn",
                   "view_mvt",
-                  "view_mvt_xy"
+                  "view_mvt_xy",
+                  "patch_mean",
+                  "patch_xattn",
+                  "patch_xattn2"
                 ]
               },
               {
@@ -3963,7 +3966,10 @@
                   "view_mean",
                   "view_attn",
                   "view_mvt",
-                  "view_mvt_xy"
+                  "view_mvt_xy",
+                  "patch_mean",
+                  "patch_xattn",
+                  "patch_xattn2"
                 ]
               },
               {
@@ -4434,7 +4440,10 @@
                   "view_mean",
                   "view_attn",
                   "view_mvt",
-                  "view_mvt_xy"
+                  "view_mvt_xy",
+                  "patch_mean",
+                  "patch_xattn",
+                  "patch_xattn2"
                 ]
               },
               {

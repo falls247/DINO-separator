@@ -6,6 +6,10 @@
 - get_or_compute は1つのジョブスレッドからだけ呼ばれる前提（念のためロックで直列化）。
   画像の読み込みと前処理だけを内部のスレッドプール（default_workers 本）で並べ、次のチャンクを推論と重ねる。
   推論・保存・進捗の報告・件数はジョブスレッドに残す（中止は report の中で送出されるため）。
+- パッチつきの構成（`patch_grid`。Issue #21 の比較実験で eval_configs.py だけが使う）：全体ビューだけを抽出し
+  （タイルを作らない）、CLS とプーリングしたパッチ格子も保存する。署名とキャッシュ鍵に `:patch=<格子>:f16` が入り、
+  既定の構成のキャッシュと混ざらない。パッチは `<sha256>.patches.npy`（float16）に分けて置き、読み込みは
+  メモリマップ（`mmap_mode="r"`）にする（16×16 でも 1 枚 0.5 MiB あり、全件を RAM に載せない）
 - 掃除：`uv run python -m app.ml.features prune --data-dir DIR --model-id ID`
 """
 
@@ -21,6 +25,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
+from typing import Any, cast
 
 import numpy as np
 
@@ -33,12 +38,47 @@ from app.contracts.types import (
     ProgressDetail,
     ProgressFn,
 )
-from app.ml.extractor import DEFAULT_OUTPUT, OUTPUT_MODES, DinoExtractor, Extractor, ExtractorOOM
+from app.ml.extractor import (
+    DEFAULT_OUTPUT,
+    OUTPUT_MODES,
+    DinoExtractor,
+    Extractor,
+    ExtractorOOM,
+    TokenExtractor,
+)
 from app.ml.preprocess import build_views, load_image
 from app.store.db import Database
 
 PREPROCESS_VERSION = 2  # 2: CUDA の推論を fp16 から bf16 に変更（fp16 は DINOv3 で NaN になる）
 FEATURES_DIR = "features"
+PATCHES_SUFFIX = ".patches.npy"  # パッチ格子のファイル（<sha256>.npz の隣）
+
+
+def pool_grid(grid: np.ndarray, size: int) -> np.ndarray:
+    """パッチ格子 (h, w, D) を、各軸 size 個以下のセルへ面積平均で縮める。size が 0 なら縮めない。
+
+    小さい入力の規則：size より短い軸はそのまま（拡大しない）。軸ごとに独立に縮めるので、非正方形の画像は
+    セルの縦横比が変わるが、どのセルも元の格子の連続した矩形（行優先の並び）の平均になる。区間は
+    torch の adaptive_avg_pool2d と同じ（i 番目は floor(i*n/m) から ceil((i+1)*n/m) まで）。
+    """
+    h, w = grid.shape[:2]
+    oh, ow = (h, w) if size <= 0 else (min(h, size), min(w, size))
+    if (oh, ow) == (h, w):
+        return np.asarray(grid)
+    out = np.empty((oh, ow, grid.shape[2]), dtype=np.float32)
+    ys = [(i * h // oh, -(-(i + 1) * h // oh)) for i in range(oh)]
+    xs = [(j * w // ow, -(-(j + 1) * w // ow)) for j in range(ow)]
+    g = np.asarray(grid, dtype=np.float32)
+    for i, (y0, y1) in enumerate(ys):
+        rows = g[y0:y1].mean(axis=0)  # (w, D)
+        for j, (x0, x1) in enumerate(xs):
+            out[i, j] = rows[x0:x1].mean(axis=0)
+    return out
+
+
+def patch_params(patch_grid: int) -> str:
+    """署名・キャッシュ鍵に足す文字列。0 は全パッチ。保存は float16。"""
+    return f"patch={patch_grid or 'all'}:f16"
 
 
 def default_workers() -> int:
@@ -54,6 +94,7 @@ def _prepare(
     min_short_side: int,
     mean: tuple[float, ...],
     std: tuple[float, ...],
+    with_tiles: bool = True,
 ) -> list[np.ndarray] | str:
     """前処理のスレッドで動く。[全体ビュー, タイル...]、読めなければ理由の文字列。DB と Settings に触れない。"""
     try:
@@ -65,6 +106,7 @@ def _prepare(
             min_short_side=min_short_side,
             mean=mean,
             std=std,
+            with_tiles=with_tiles,
         )
     except Exception as exc:  # 読めない・壊れた画像
         return f"画像を読めない: {type(exc).__name__}: {str(exc)[:200]}"
@@ -82,13 +124,15 @@ def model_identity(settings: Settings) -> str:
     return settings.model_id
 
 
-def _params(settings: Settings, output: str = DEFAULT_OUTPUT) -> str:
+def _params(settings: Settings, output: str = DEFAULT_OUTPUT, patch_grid: int | None = None) -> str:
     """前処理パラメータの文字列（署名・キャッシュ鍵）。
 
-    既定の出力（連結）は従来と同じ文字列のままにし、既存のキャッシュ・学習済みモデルを無効にしない。
+    既定の出力（連結）・パッチなしは従来と同じ文字列のままにし、既存のキャッシュ・学習済みモデルを無効にしない。
     """
     base = f"{settings.long_side}:{settings.tile_overlap}:{settings.min_short_side}"
-    return base if output == DEFAULT_OUTPUT else f"{base}:out={output}"
+    if output != DEFAULT_OUTPUT:
+        base = f"{base}:out={output}"
+    return base if patch_grid is None else f"{base}:{patch_params(patch_grid)}"
 
 
 def _key_hash(model_id: str, version: int, params: str) -> str:
@@ -109,14 +153,20 @@ class CachedFeatureStore:
         extractor_factory: Callable[[str, Path | None], Extractor] | None = None,
         workers: int | None = None,
         output_mode: str = DEFAULT_OUTPUT,
+        patch_grid: int | None = None,
     ) -> None:
         """output_mode: 抽出器の出力（cls / patch_mean / concat）。署名とキャッシュ鍵に入る。
 
         extractor を注入する場合は、同じ出力の抽出器を渡すこと（ここでは切り替えない）。
+        patch_grid: None ならパッチを保存しない（既定）。0 以上なら全体ビューだけを抽出し、CLS とパッチ格子
+        （0 は全パッチ、正の値は各軸その数以下へ `pool_grid`）も保存する。抽出器は `embed_tokens` を持つこと。
         """
         if output_mode not in OUTPUT_MODES:
             raise ValueError(f"unknown output mode: {output_mode!r} (choose from {OUTPUT_MODES})")
+        if patch_grid is not None and patch_grid < 0:
+            raise ValueError(f"patch_grid must be >= 0: {patch_grid}")
         self._output_mode = output_mode
+        self._patch_grid = patch_grid
         self._settings = settings
         self._db = db
         self._injected = extractor
@@ -131,11 +181,18 @@ class CachedFeatureStore:
         return FeatureSignature(
             model_identity(self._settings),
             PREPROCESS_VERSION,
-            _params(self._settings, self._output_mode),
+            _params(self._settings, self._output_mode, self._patch_grid),
         )
 
     def has(self, sha256: str) -> bool:
         return self._lookup(sha256) is not None
+
+    def stored_bytes(self, sha256: str) -> int:
+        """キャッシュのファイルの大きさ（パッチ格子のファイルを含む）。未計算なら 0。評価スクリプトの容量の計測用。"""
+        path = self._lookup(sha256)
+        if path is None:
+            return 0
+        return _file_size(path) + (_file_size(patches_path(path)) if self._patch_grid is not None else 0)
 
     def get_or_compute(
         self, refs: Sequence[ImageRef], on_progress: ProgressFn | None = None
@@ -155,7 +212,7 @@ class CachedFeatureStore:
         return (
             model_identity(self._settings),
             PREPROCESS_VERSION,
-            _params(self._settings, self._output_mode),
+            _params(self._settings, self._output_mode, self._patch_grid),
         )
 
     def _rel_path(self, sha: str) -> str:
@@ -171,6 +228,8 @@ class CachedFeatureStore:
         if row is None:
             return None
         path = self._settings.data_dir / row["rel_path"]
+        if self._patch_grid is not None and not patches_path(path).is_file():
+            return None
         return path if path.is_file() else None
 
     def _load(self, sha: str) -> ImageFeatures | None:
@@ -180,7 +239,12 @@ class CachedFeatureStore:
         try:
             with np.load(path) as z:
                 g, t = z["global_vec"], z["tile_vecs"]
-            return ImageFeatures(global_vec=g, tile_vecs=t)
+                cls = z["cls_vec"] if self._patch_grid is not None else None
+            if self._patch_grid is None:
+                return ImageFeatures(global_vec=g, tile_vecs=t)
+            # 読み込みはメモリマップ（使う側がバッチごとに読む）。全件を RAM に載せない
+            grid = np.load(patches_path(path), mmap_mode="r")
+            return ImageFeatures(global_vec=g, tile_vecs=t, cls_vec=cls, patches=grid)
         except Exception:  # 壊れたキャッシュは未計算として扱う
             return None
 
@@ -188,13 +252,11 @@ class CachedFeatureStore:
         rel = self._rel_path(sha)
         path = self._settings.data_dir / rel
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-        try:
-            with open(tmp, "wb") as fh:
-                np.savez(fh, global_vec=f.global_vec, tile_vecs=f.tile_vecs)
-            os.replace(tmp, path)
-        finally:
-            tmp.unlink(missing_ok=True)
+        arrays: dict[str, Any] = {"global_vec": f.global_vec, "tile_vecs": f.tile_vecs}
+        if f.patches is not None and f.cls_vec is not None:
+            arrays["cls_vec"] = f.cls_vec
+            _write_atomic(patches_path(path), lambda fh: np.save(fh, np.asarray(f.patches, dtype=np.float16)))
+        _write_atomic(path, lambda fh: np.savez(fh, **arrays))
         with self._db.transaction() as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO features(sha256, model_id, preprocess_version, params, "
@@ -221,15 +283,26 @@ class CachedFeatureStore:
             self._lazy = (ident, self._factory(self._settings.model_id, path))
         return self._lazy[1]
 
-    def _embed(self, ex: Extractor, arrays: list[np.ndarray]) -> list[np.ndarray] | str:
-        """同形状の配列を、OOM なら半分にして再試行しながら埋め込む。失敗は理由文字列。"""
+    def _embed(self, ex: Extractor, arrays: list[np.ndarray]) -> list[Any] | str:
+        """同形状の配列を、OOM なら半分にして再試行しながら埋め込む。失敗は理由文字列。
+
+        パッチつきの構成では、要素は (embed と同じベクトル, CLS, プーリングしたパッチ格子 float16)。
+        """
         limit = max(1, min(self._settings.batch_size, self._batch_cap or 10**9))
-        out: list[np.ndarray] = []
+        out: list[Any] = []
         i = 0
         while i < len(arrays):
             chunk = arrays[i : i + limit]
             try:
-                emb = ex.embed(np.stack(chunk))
+                emb: Any
+                if self._patch_grid is None:
+                    emb = ex.embed(np.stack(chunk))
+                else:
+                    vec, cls, grid = cast(TokenExtractor, ex).embed_tokens(np.stack(chunk))
+                    emb = [
+                        (v, c, pool_grid(gr, self._patch_grid).astype(np.float16))
+                        for v, c, gr in zip(vec, cls, grid, strict=True)
+                    ]
             except ExtractorOOM as exc:
                 if limit == 1:
                     return f"VRAM 不足（バッチ1でも失敗）: {exc}"
@@ -261,6 +334,12 @@ class CachedFeatureStore:
         for sha, views in items:
             if sha in failures:
                 continue
+            cls = grid = None
+            if self._patch_grid is not None:  # 全体ビューだけ（タイルは作っていない）
+                vecs[sha][0], cls, grid = vecs[sha][0]
+                if not (np.isfinite(cls).all() and np.isfinite(grid).all()):
+                    failures[sha] = "特徴に NaN/Inf が含まれる"
+                    continue
             g = vecs[sha][0].astype(np.float32)
             n = len(views) - 1
             if not all(np.isfinite(vecs[sha][i]).all() for i in range(n + 1)):
@@ -271,7 +350,12 @@ class CachedFeatureStore:
                 if n
                 else np.zeros((0, g.shape[0]), dtype=np.float32)
             )
-            done[sha] = ImageFeatures(global_vec=g, tile_vecs=t)
+            done[sha] = ImageFeatures(
+                global_vec=g,
+                tile_vecs=t,
+                cls_vec=None if cls is None else cls.astype(np.float32),
+                patches=grid,
+            )
         return done
 
     def _run(self, refs: Sequence[ImageRef], on_progress: ProgressFn | None) -> FeatureResult:
@@ -320,6 +404,7 @@ class CachedFeatureStore:
                 min_short_side=s.min_short_side,
                 mean=ex.mean,
                 std=ex.std,
+                with_tiles=self._patch_grid is None,
             )
             step = max(1, s.batch_size)
             chunks = [todo[i : i + step] for i in range(0, len(todo), step)]
@@ -347,6 +432,9 @@ class CachedFeatureStore:
                         except OSError as exc:
                             failures[sha] = f"キャッシュを書けない: {exc}"
                             continue
+                        if f.patches is not None:  # 計算した分も、保存したファイルのメモリマップに替えて RAM を返す
+                            reloaded = self._load(sha)
+                            f = reloaded if reloaded is not None else f
                         features[sha] = f
                     for sha, _ in items:
                         if sha in failures:
@@ -358,6 +446,21 @@ class CachedFeatureStore:
                 # 中止（report の中の JOB_CANCELLED）でも、待ちの前処理を捨て、動いている分の終了を待つ
                 pool.shutdown(wait=True, cancel_futures=True)
         return FeatureResult(features=features, failures=failures)
+
+
+def patches_path(npz: Path) -> Path:
+    """<sha256>.npz の隣のパッチ格子のファイル。"""
+    return npz.with_name(npz.name.removesuffix(".npz") + PATCHES_SUFFIX)
+
+
+def _write_atomic(path: Path, write: Callable[[Any], None]) -> None:
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    try:
+        with open(tmp, "wb") as fh:
+            write(fh)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _file_size(p: Path) -> int:
@@ -388,8 +491,14 @@ def prune(db: Database, data_dir: Path, keep_model_id: str, dry_run: bool = Fals
                         removed["bytes"] += _file_size(path)
                         path.unlink(missing_ok=True)
                         removed["files"] += 1
+                        extra = patches_path(path)  # パッチつきの構成の格子
+                        if extra.is_file():
+                            removed["bytes"] += _file_size(extra)
+                            extra.unlink(missing_ok=True)
+                            removed["files"] += 1
             else:
                 indexed.add(r["rel_path"])
+                indexed.add(patches_path(Path(r["rel_path"])).as_posix())
     if root.is_dir():
         for p in root.rglob("*"):
             if not p.is_file():

@@ -1,0 +1,8 @@
+[
+  {"name": "mlp-global", "head": "mlp", "train_with_tiles": false},
+  {"name": "mlp-tiles", "head": "mlp", "train_with_tiles": true},
+  {"name": "patch-mean-16", "head": "patch_mean", "patch_grid": 16},
+  {"name": "xattn-16", "head": "patch_xattn", "patch_grid": 16},
+  {"name": "xattn2-16", "head": "patch_xattn2", "patch_grid": 16},
+  {"name": "xattn-8", "head": "patch_xattn", "patch_grid": 8}
+]

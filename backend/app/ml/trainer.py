@@ -1,7 +1,14 @@
-"""2段階分類器の学習・評価（TC）。入力は特徴ベクトルだけで、画像にも DINOv3 にも触れない。
+"""2段階分類器の学習・評価（TC）。入力は特徴ベクトルだけで、DINOv3 に触れない。画像は、座標つきのタイル統合ヘッド
+（view_mvt_xy）のときだけヘッダーを読んで大きさを取る（タイル座標のため）。
 
 - 学習方法は Settings.head で選ぶ（ADR-012）
   - "mlp"：振り分け先を直接分類する MLP（`mlp_head.py`）。分類対象の確率は振り分け先の確率の和
+  - "view_*"：全体とタイルを画像1枚の入力として統合するヘッド（`view_heads.py`、Issue #20）。評価の流れは MLP と
+    同じ `_fit_flat`
+  - "patch_*"：全体画像の CLS とパッチ格子を使うヘッド（`patch_heads.py`、Issue #21。パッチつきの特徴が必要）。
+    評価の流れは `_fit_flat`
+  - どれも学習画面で選べる（ADR-013）。学習できるかの事前の検査は `head_unavailable`（環境）と
+    pipeline の `train_problem`（タイルとの組み合わせ）
   - "logreg"：第1段は分類対象のロジスティック回帰、第2段は分類対象ごとの振り分け先（logreg / knn / none）
 - 成果物は `ClassifierArtifact` を joblib で `model.joblib` に保存する。Predictor も同じクラスを使う
 - 評価は層化 K 分割 CV（画像単位。タイルは親画像と同じ分割に入れ、漏れを防ぐ）
@@ -19,7 +26,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import joblib
 import numpy as np
@@ -38,15 +45,44 @@ from app.contracts.types import (
     ModelBundle,
     ProgressFn,
     TrainingSample,
+    TrainPlan,
 )
+from app.ml.heads import (
+    FEATURES_GLOBAL_TILES,
+    ClassifierHead,
+    HeadInput,
+    MlpImageHead,
+    combine_rows,
+)
+from app.ml.mlp_head import BATCH as MLP_BATCH
 from app.ml.mlp_head import (
     EPOCHS_GLOBAL,
     EPOCHS_TILES,
     MlpHead,
     effective_epochs,
     fit_mlp,
+    mlp_config,
     torch_available,
 )
+from app.ml.patch_heads import (
+    PATCH_KINDS,
+    PatchHeadWeights,
+    PatchImageHead,
+    fit_patch_head,
+    patch_config,
+)
+from app.ml.patch_heads import effective_epochs as patch_epochs
+from app.ml.patch_heads import train_steps as patch_train_steps
+from app.ml.view_heads import (
+    VIEW_KINDS,
+    ViewHeadWeights,
+    ViewImageHead,
+    fit_view_head,
+    normalized_tile_boxes,
+    view_config,
+)
+from app.ml.view_heads import effective_epochs as view_epochs
+from app.ml.view_heads import train_steps as view_train_steps
 
 ARTIFACT_FILE = "model.joblib"
 CV_RESULTS_FILE = "cv_results.json"
@@ -63,7 +99,66 @@ LOTO_TEST_PER_TARGET = 100
 LOTO_GROUPS = 5  # MLP の分類対象抜き検証で、分類対象を分ける組の数（組ごとに1回学習する）
 BLAS_THREADS = max(1, min(4, os.cpu_count() or 1))  # 多すぎると lbfgs が遅くなる（実測）
 RANK_TARGETS = 3  # 振り分け先の候補を作るとき、第2段を適用する分類対象の数の下限
-HEADS = ("mlp", "logreg")
+HEADS = ("mlp", "logreg", *VIEW_KINDS, *PATCH_KINDS)
+# 推論にも torch を使う学習方法（Transformer 系。mlp・view_mean・view_attn の推論は numpy だけ）
+TORCH_INFERENCE_HEADS = frozenset({"view_mvt", "view_mvt_xy", *PATCH_KINDS})
+_GPU: list[bool] = []  # gpu_available の結果（torch の import は重いので1回だけ）
+
+
+def gpu_available() -> bool:
+    if not _GPU:
+        ok = False
+        if torch_available():
+            try:
+                import torch
+
+                ok = bool(torch.cuda.is_available())
+            except Exception:  # noqa: BLE001 - 壊れた torch は「GPU なし」と表示する
+                ok = False
+        _GPU.append(ok)
+    return _GPU[0]
+
+
+def head_input(kind: str, use_tiles: bool, f: ImageFeatures, where: object = "") -> HeadInput:
+    """推論（SklearnPredictor）で、特徴 1 枚分のヘッドの入力を作る。足りない特徴は MODEL_NOT_READY。
+
+    学習は `SklearnTrainer._head_inputs` が同じ形の入力を作る（足りなければ JOB_FAILED。座標がなければ画像の
+    ヘッダーから作る）。入力の形を変えたら両方を直す。
+
+    パッチ特徴のヘッドは CLS と全体画像のパッチ列 (h * w, H)、座標つき（view_mvt_xy でタイルあり）は座標を足す。
+    """
+    if kind in PATCH_KINDS:
+        if f.cls_vec is None or f.patches is None:
+            raise AppError("MODEL_NOT_READY", f"patch features are required for {kind}: {where}")
+        return HeadInput(f.global_vec, f.tile_vecs, patches=[_flat(f.patches)], cls_vec=f.cls_vec)
+    if kind in VIEW_KINDS and VIEW_KINDS[kind][1] and use_tiles:
+        if f.tile_boxes is None:
+            raise AppError("MODEL_NOT_READY", f"tile coordinates are required for {kind}: {where}")
+        return HeadInput(f.global_vec, f.tile_vecs, f.tile_boxes)
+    return HeadInput(f.global_vec, f.tile_vecs)
+
+
+class _PlanSettings:
+    """Settings のうち、学習の開始時に読んだ値（TrainPlan）だけを差し替える。"""
+
+    def __init__(self, inner: Settings, plan: TrainPlan) -> None:
+        self._inner = inner
+        self._plan = plan
+
+    @property
+    def head(self) -> str:
+        return self._plan.head
+
+    @property
+    def train_with_tiles(self) -> bool:
+        return self._plan.train_with_tiles
+
+    @property
+    def patch_grid(self) -> int:
+        return self._plan.patch_grid
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
 
 
 # --------------------------------------------------------------------------- model
@@ -117,38 +212,36 @@ class ClassifierArtifact:
     # MLP の出力の列。second_stage で学習した版は振り分け先、そうでなければ分類対象
     classes: list[str] | None = None
     class_target: list[int] | None = None  # 各列の分類対象（targets の添字）
+    # ヘッドの設定（種別 head ごとに決まる。MLP は構造と学習の定数の記録で、推論には使わない）と必要な特徴の形式。
+    # 項目のない古い版は None（空の設定、全体 + タイル）。旧コードが新しい版を読んでも、足した項目は無視される
+    head_config: dict[str, Any] | None = None
+    feature_format: str | None = None
+    view: ViewHeadWeights | None = None  # head が VIEW_KINDS のときの重み
+    patch: PatchHeadWeights | None = None  # head が PATCH_KINDS のときの重み
 
     def ref32(self) -> np.ndarray:
         return self.ref.astype(np.float32)
 
-    def mlp_rows(self, rows: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """MLP の行ごとの確率。(クラスの確率 (n, K), 分類対象の確率 (n, T)) を返す。"""
-        if self.mlp is None or self.class_target is None:  # pragma: no cover - 壊れた成果物
-            raise AppError("INTERNAL", "invalid mlp artifact")
-        pc = self.mlp.proba(rows)
-        return pc, to_targets(pc, self.class_target, len(self.targets))
+    def image_head(self) -> ClassifierHead:
+        """画像単位の確率を出すヘッド（学習の評価と推論が共通で使う）。2段階判定（logreg）の版は呼ばない。"""
+        if self.class_target is not None:
+            if self.head == "mlp" and self.mlp is not None:
+                return MlpImageHead(self.mlp)
+            if self.head in VIEW_KINDS and self.view is not None:
+                return ViewImageHead(self.head, self.view)
+            if self.head in PATCH_KINDS and self.patch is not None:
+                return PatchImageHead(self.head, self.patch)
+        raise AppError("MODEL_NOT_READY", f"model artifact is incomplete or unsupported: {self.head}")
 
-    def mlp_image(self, pc_rows: np.ndarray, global_weight: float) -> np.ndarray:
-        """行（全体ビュー、タイル…）の確率を画像1枚の確率にする。
-
-        タイルを混ぜるのは、タイルも学習に入れた版だけ（入れていない版で混ぜると正解率が下がる。実測）。
-        """
-        return mix_rows(pc_rows, global_weight, self.train_with_tiles)
+    def required_features(self) -> str:
+        """この版を使うのに必要な特徴の形式。項目のない古い版は全体 + タイル。"""
+        return self.feature_format or FEATURES_GLOBAL_TILES
 
     def stage1_proba(self, rows: np.ndarray) -> np.ndarray:
         assert self.stage1 is not None
         out = np.zeros((rows.shape[0], len(self.targets)), dtype=np.float64)
         out[:, [int(c) for c in self.stage1.classes_]] = self.stage1.predict_proba(rows)
         return out
-
-
-def combine_rows(p: np.ndarray, global_weight: float) -> np.ndarray:
-    """p[0] が全体ビュー、p[1:] がタイル。重み付きにして和を 1 に戻す。"""
-    if p.shape[0] == 1:
-        return np.asarray(p[0])
-    mixed = np.asarray(global_weight * p[0] + (1.0 - global_weight) * p[1:].max(axis=0))
-    total = float(mixed.sum())
-    return mixed / total if total > 0 else mixed
 
 
 def rank_destinations(
@@ -182,11 +275,6 @@ def rank_destinations(
         Candidate(c.path, c.target, _clip01(c.score), c.score1, c.score2, c.stage2_method)
         for c in cands[:top_k]
     ]
-
-
-def mix_rows(p: np.ndarray, global_weight: float, with_tiles: bool) -> np.ndarray:
-    """MLP の行ごとの確率を画像1枚にまとめる。with_tiles が偽なら全体ビュー（p[0]）だけを使う。"""
-    return combine_rows(p, global_weight) if with_tiles else np.asarray(p[0])
 
 
 def to_targets(p: np.ndarray, class_target: Sequence[int], n_targets: int) -> np.ndarray:
@@ -265,6 +353,11 @@ def _fit_lr(c: float, x: np.ndarray, y: np.ndarray) -> LogisticRegression:
     return clf
 
 
+def _flat(grid: np.ndarray) -> np.ndarray:
+    """パッチ格子 (h, w, H) を行優先の列 (h * w, H) に。メモリマップは読まずに形だけ変える。"""
+    return grid.reshape(-1, grid.shape[-1])
+
+
 def _percentile(values: np.ndarray, q: float, default: float) -> float:
     return float(np.percentile(values, q)) if values.size else default
 
@@ -272,7 +365,7 @@ def _percentile(values: np.ndarray, q: float, default: float) -> float:
 class _Image:
     """学習に使う1画像。"""
 
-    __slots__ = ("abs_path", "dest", "g", "idx", "sha", "target", "tiles")
+    __slots__ = ("abs_path", "boxes", "cls", "dest", "g", "idx", "patches", "sha", "target", "tiles")
 
     def __init__(self, idx: int, s: TrainingSample, f: ImageFeatures) -> None:
         self.idx = idx
@@ -285,6 +378,9 @@ class _Image:
         self.tiles = (
             t.reshape(-1, self.g.shape[0]) if t.size else np.zeros((0, self.g.shape[0]), np.float32)
         )
+        self.cls = f.cls_vec  # パッチつきの特徴ストアの特徴だけが持つ。patches はメモリマップのまま持つ（コピーしない）
+        self.patches = f.patches
+        self.boxes = f.tile_boxes  # 特徴ストアが画像の大きさを知っていればタイルの座標
 
     def rows(self) -> np.ndarray:
         return np.vstack([self.g[None, :], self.tiles]) if len(self.tiles) else self.g[None, :]
@@ -338,7 +434,7 @@ class SklearnTrainer:
         for dest, n in sorted(counts.items()):
             if n < min_class_size:
                 # 文言は画面（WarningSummary.tsx の describe）が正規表現で読む。変えたら両方を直す
-                note = "accuracy may be low" if head == "mlp" else "stage2 uses kNN"
+                note = "stage2 uses kNN" if head == "logreg" else "accuracy may be low"
                 warns.append(
                     {
                         "code": "FEW_IMAGES",
@@ -348,6 +444,40 @@ class SklearnTrainer:
                 )
         images = [_Image(i, s, features[s.ref.sha256]) for i, s in enumerate(final)]
         return images, warns
+
+    def _head_inputs(self, images: Sequence[_Image], kind: str, use_tiles: bool) -> list[HeadInput]:
+        """画像ごとのヘッドの入力。座標を使うヘッドでは、画像の大きさから preprocess と同じ格子の座標を足す。
+
+        パッチ特徴のヘッドでは CLS と全体画像のパッチ列 (h * w, H) を渡す（タイルは使わない）。
+        """
+        if kind in PATCH_KINDS:
+            if use_tiles:
+                raise AppError("JOB_FAILED", "patch heads use the whole image only; set train_with_tiles to false")
+            out = []
+            for im in images:
+                if im.cls is None or im.patches is None:
+                    raise AppError(
+                        "JOB_FAILED", f"patch features are required (feature store with patch_grid): {im.abs_path}"
+                    )
+                out.append(HeadInput(im.g, im.tiles, patches=[_flat(im.patches)], cls_vec=im.cls))
+            return out
+        if kind not in VIEW_KINDS or not VIEW_KINDS[kind][1] or not use_tiles:
+            return [HeadInput(im.g, im.tiles) for im in images]
+        s = self._s
+        out = []
+        for im in images:
+            if im.boxes is not None and len(im.boxes) == len(im.tiles):  # 特徴ストアが付けた座標
+                out.append(HeadInput(im.g, im.tiles, im.boxes))
+                continue
+            try:
+                boxes = normalized_tile_boxes(im.abs_path, float(s.tile_overlap), int(s.min_short_side))
+            except OSError as e:
+                raise AppError("JOB_FAILED", f"cannot read image size for tile coordinates: {im.abs_path}") from e
+            if len(boxes) != len(im.tiles):
+                # 特徴を計算したときと前処理の設定（tile_overlap・min_short_side）が違う
+                raise AppError("JOB_FAILED", f"tile layout does not match the cached features: {im.abs_path}")
+            out.append(HeadInput(im.g, im.tiles, boxes))
+        return out
 
     def _write_cv_results(
         self,
@@ -384,26 +514,49 @@ class SklearnTrainer:
         )
 
     # ---- public
+    def plan(self) -> TrainPlan:
+        s = self._s
+        return TrainPlan(
+            head=str(s.head),
+            train_with_tiles=bool(s.train_with_tiles),
+            patch_grid=int(getattr(s, "patch_grid", 16)),
+        )
+
+    def head_unavailable(self, head: str) -> str | None:
+        if head not in HEADS:
+            return f"未知の学習方法: {head}"
+        if head != "logreg" and not torch_available():
+            # 黙ってロジスティック回帰に切り替えない（同じ設定で結果が変わるのを避ける）
+            return (
+                "この学習方法には torch が必要（`uv sync` で依存グループ ml を入れるか、"
+                "学習方法を「ロジスティック回帰（2段階）」に変える）"
+            )
+        return None
+
+    def gpu_available(self) -> bool:
+        return gpu_available()
+
     def fit(
         self,
         samples: Sequence[TrainingSample],
         features: Mapping[str, ImageFeatures],
         signature: FeatureSignature,
         on_progress: ProgressFn | None = None,
+        plan: TrainPlan | None = None,
     ) -> ModelBundle:
+        if plan is not None:  # 開始時に読んだ値で学習する（途中で設定が変わっても混ざらない）
+            return SklearnTrainer(cast(Settings, _PlanSettings(self._s, plan))).fit(
+                samples, features, signature, on_progress
+            )
         head = str(self._s.head)
         if head not in HEADS:
             raise AppError("INTERNAL", f"unknown classifier head: {head!r} (choose from {HEADS})")
-        if head == "mlp" and not torch_available():
-            # 黙ってロジスティック回帰に切り替えない（同じ設定で結果が変わるのを避ける）
-            raise AppError(
-                "JOB_FAILED",
-                "学習方法「一括判定（ニューラルネット）」には torch が必要（`uv sync` で依存グループ ml を入れるか、"
-                "学習画面で学習方法を「2段階判定（ロジスティック回帰）」に変える）",
-            )
+        reason = self.head_unavailable(head)
+        if reason is not None:
+            raise AppError("JOB_FAILED", reason)
         with threadpool_limits(limits=BLAS_THREADS):
-            if head == "mlp":
-                return self._fit_mlp(samples, features, signature, on_progress)
+            if head != "logreg":
+                return self._fit_flat(samples, features, signature, on_progress, head)
             return self._fit_logreg(samples, features, signature, on_progress)
 
     def _fit_logreg(
@@ -723,6 +876,8 @@ class SklearnTrainer:
             {
                 "head": artifact.head,
                 "train_with_tiles": artifact.train_with_tiles,
+                # 分類でも同じ格子で抽出する（bundle_need）。特徴ストアの署名が持つ、実際に使った格子
+                "patch_grid": signature.patch_grid if artifact.head in PATCH_KINDS else None,
                 "n_samples": n,
                 "n_targets": len(targets),
                 "n_destinations": len(dest_counts),
@@ -768,18 +923,23 @@ class SklearnTrainer:
             created_at=datetime.now(UTC),
         )
 
-    # ---- MLP
-    def _fit_mlp(
+    # ---- MLP・タイル統合ヘッド
+    def _fit_flat(
         self,
         samples: Sequence[TrainingSample],
         features: Mapping[str, ImageFeatures],
         signature: FeatureSignature,
         on_progress: ProgressFn | None,
+        kind: str = "mlp",
     ) -> ModelBundle:
-        """振り分け先（second_stage が偽なら分類対象）を MLP で直接分類する。評価の定義は2段階判定と同じ。"""
+        """振り分け先（second_stage が偽なら分類対象）を1つのヘッドで直接分類する。評価の定義は2段階判定と同じ。
+
+        kind は "mlp"（ビューを独立した行として学習）か VIEW_KINDS（画像1枚を1サンプルとして学習）。
+        交差検証・しきい値・分類対象抜き検証・成果物の保存は共通で、学習と画像単位の確率だけが種別で変わる。
+        """
         t0 = time.monotonic()
         s = self._s
-        images, warns = self._prepare(samples, features, int(s.min_class_size), head="mlp")
+        images, warns = self._prepare(samples, features, int(s.min_class_size), head=kind)
         targets = sorted({im.target for im in images})
         if len(targets) < 2 or len(images) < MIN_TOTAL_IMAGES:
             raise AppError(
@@ -813,9 +973,17 @@ class SklearnTrainer:
         base_epochs = EPOCHS_TILES if use_tiles else EPOCHS_GLOBAL
         all_idx = np.arange(n)
 
+        def mlp_rows(idxs: np.ndarray) -> int:
+            return len(idxs) + (int(n_tiles[idxs].sum()) if use_tiles else 0)
+
         def epochs_for(idxs: np.ndarray) -> int:
-            rows = len(idxs) + (int(n_tiles[idxs].sum()) if use_tiles else 0)
-            return effective_epochs(rows, base_epochs)
+            if kind in PATCH_KINDS:
+                return patch_epochs(len(idxs))
+            if kind != "mlp":
+                return view_epochs(len(idxs))
+            return effective_epochs(mlp_rows(idxs), base_epochs)
+
+        inputs = self._head_inputs(images, kind, use_tiles)
 
         # 分類対象抜き検証の組。分類対象を LOTO_GROUPS 組に分け、1組ずつ丸ごと学習から外す
         rng = np.random.default_rng(SEED)
@@ -840,7 +1008,29 @@ class SklearnTrainer:
             if on_progress:
                 on_progress(step, total_steps, phase)
 
-        def fit_head(idxs: np.ndarray, report: bool) -> MlpHead:
+        def fit_head(idxs: np.ndarray, report: bool) -> ClassifierHead:
+            on_epoch = (lambda: tick("fit")) if report else None
+            if kind in PATCH_KINDS:
+                return fit_patch_head(
+                    kind,
+                    [inputs[int(i)] for i in idxs],
+                    y_c[idxs],
+                    len(classes),
+                    epochs=epochs_for(idxs),
+                    seed=SEED,
+                    on_epoch=on_epoch,
+                )
+            if kind != "mlp":
+                return fit_view_head(
+                    kind,
+                    [inputs[int(i)] for i in idxs],
+                    y_c[idxs],
+                    len(classes),
+                    with_tiles=use_tiles,
+                    epochs=epochs_for(idxs),
+                    seed=SEED,
+                    on_epoch=on_epoch,
+                )
             xs, ys = [g_mat[idxs]], [y_c[idxs]]
             if use_tiles:
                 for i in idxs:
@@ -848,27 +1038,20 @@ class SklearnTrainer:
                     if len(tl):
                         xs.append(tl)
                         ys.append(np.full(len(tl), y_c[i]))
-            return fit_mlp(
+            mlp = fit_mlp(
                 np.vstack(xs),
                 np.concatenate(ys),
                 len(classes),
                 epochs=epochs_for(idxs),
                 seed=SEED,
-                on_epoch=(lambda: tick("fit")) if report else None,
+                on_epoch=on_epoch,
             )
+            return MlpImageHead(mlp)
 
-        def image_proba(head: MlpHead, idxs: np.ndarray) -> np.ndarray:
-            """画像ごとのクラスの確率 (len(idxs), K)。混ぜ方は予測（ClassifierArtifact.mlp_image）と同じ。"""
-            if not use_tiles:
-                return head.proba(g_mat[idxs])
-            rows = [images[int(i)].rows() for i in idxs]
-            allp = head.proba(np.vstack(rows))
-            out = np.zeros((len(idxs), len(classes)))
-            pos = 0
-            for k, r in enumerate(rows):
-                out[k] = mix_rows(allp[pos : pos + len(r)], gw, True)
-                pos += len(r)
-            return out
+        def image_proba(head: ClassifierHead, idxs: np.ndarray) -> np.ndarray:
+            """画像ごとのクラスの確率 (len(idxs), K)。予測と同じ ClassifierHead の計算を呼ぶ。"""
+            outs = head.predict_images([inputs[int(i)] for i in idxs], gw, use_tiles)
+            return np.stack([o.image_proba for o in outs])
 
         # ---- 交差検証（検証側の確率を評価としきい値に使う）と最終の学習
         oof_pc = np.zeros((n, len(classes)))
@@ -935,6 +1118,15 @@ class SklearnTrainer:
                     "accuracy": float(np.mean(hits)) if hits else None,
                 }
             )
+        # 最後の学習の更新回数も記録する（MLP はビューを行として数え、タイル統合ヘッドは画像を数える）
+        if kind == "mlp":
+            rows_all = mlp_rows(all_idx)
+            steps = epochs_for(all_idx) * max(1, -(-rows_all // MLP_BATCH))
+            head_config = {**mlp_config(), "train_steps": steps}
+        elif kind in PATCH_KINDS:
+            head_config = {**patch_config(kind), "train_steps": patch_train_steps(n)}
+        else:
+            head_config = {**view_config(kind), "train_steps": view_train_steps(n)}
         artifact = ClassifierArtifact(
             targets=targets,
             stage1=None,
@@ -945,10 +1137,14 @@ class SklearnTrainer:
             c_value=0.0,
             ref_sha=[im.sha for im in images],
             ref_dest=[im.dest for im in images],
-            head="mlp",
-            mlp=final,
+            head=kind,
+            mlp=final.mlp if isinstance(final, MlpImageHead) else None,
             classes=classes,
             class_target=class_target,
+            head_config=head_config,
+            feature_format=final.feature_format,
+            view=final.weights if isinstance(final, ViewImageHead) else None,
+            patch=final.weights if isinstance(final, PatchImageHead) else None,
         )
         return self._finish(
             artifact,

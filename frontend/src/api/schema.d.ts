@@ -451,6 +451,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/train/heads": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Train Heads
+         * @description 学習方法ごとの、学習を始められるか（理由つき）。GPU・torch の有無とパッチの容量の目安。
+         */
+        get: operations["read_train_heads"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/classify": {
         parameters: {
             query?: never;
@@ -542,7 +562,12 @@ export interface components {
              * @default mlp
              * @enum {string}
              */
-            head: "mlp" | "logreg";
+            head: "mlp" | "logreg" | "view_mean" | "view_attn" | "view_mvt" | "view_mvt_xy" | "patch_mean" | "patch_xattn" | "patch_xattn2";
+            /**
+             * Patch Grid
+             * @default 16
+             */
+            patch_grid: number;
         };
         /** ClassifyRequest */
         ClassifyRequest: {
@@ -669,6 +694,18 @@ export interface components {
              * @default 8
              */
             batch_size: number;
+        };
+        /** HeadStatus */
+        HeadStatus: {
+            /**
+             * Head
+             * @enum {string}
+             */
+            head: "mlp" | "logreg" | "view_mean" | "view_attn" | "view_mvt" | "view_mvt_xy" | "patch_mean" | "patch_xattn" | "patch_xattn2";
+            /** Available */
+            available: boolean;
+            /** Reason */
+            reason?: string | null;
         };
         /** InboxCounts */
         InboxCounts: {
@@ -907,9 +944,11 @@ export interface components {
             /** Top3 Accuracy */
             top3_accuracy?: number | null;
             /** Head */
-            head?: ("mlp" | "logreg") | null;
+            head?: ("mlp" | "logreg" | "view_mean" | "view_attn" | "view_mvt" | "view_mvt_xy" | "patch_mean" | "patch_xattn" | "patch_xattn2") | null;
             /** Train With Tiles */
             train_with_tiles?: boolean | null;
+            /** Patch Grid */
+            patch_grid?: number | null;
             /** Active */
             active: boolean;
             /** Usable */
@@ -937,9 +976,11 @@ export interface components {
             /** Top3 Accuracy */
             top3_accuracy?: number | null;
             /** Head */
-            head?: ("mlp" | "logreg") | null;
+            head?: ("mlp" | "logreg" | "view_mean" | "view_attn" | "view_mvt" | "view_mvt_xy" | "patch_mean" | "patch_xattn" | "patch_xattn2") | null;
             /** Train With Tiles */
             train_with_tiles?: boolean | null;
+            /** Patch Grid */
+            patch_grid?: number | null;
             /** Active */
             active: boolean;
             /** Usable */
@@ -1109,12 +1150,30 @@ export interface components {
             /** Prob */
             prob: number;
         };
+        /**
+         * TrainHeads
+         * @description 学習方法ごとの、学習を始められるか（`GET /api/train/heads`）。`POST /api/train` も同じ検査で拒否する。
+         */
+        TrainHeads: {
+            /** Heads */
+            heads: components["schemas"]["HeadStatus"][];
+            /** Torch Available */
+            torch_available: boolean;
+            /** Gpu Available */
+            gpu_available: boolean;
+            /** Patch Channels */
+            patch_channels: number;
+            /** Free Bytes */
+            free_bytes?: number | null;
+        };
         /** TrainMetrics */
         TrainMetrics: {
             /** Head */
-            head?: ("mlp" | "logreg") | null;
+            head?: ("mlp" | "logreg" | "view_mean" | "view_attn" | "view_mvt" | "view_mvt_xy" | "patch_mean" | "patch_xattn" | "patch_xattn2") | null;
             /** Train With Tiles */
             train_with_tiles?: boolean | null;
+            /** Patch Grid */
+            patch_grid?: number | null;
             /** N Samples */
             n_samples: number;
             /** N Targets */
@@ -3206,6 +3265,80 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TrainSummary"];
+                };
+            };
+            /** @description 入力が不正、またはパスが範囲外 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 対象が存在しない */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 状態が合わない（MODEL_NOT_READY、UNKNOWN_DEST_NOT_SET、UNDO_NOT_POSSIBLE） */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description ファイルが大きすぎる */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 入力検証エラー（VALIDATION_ERROR）、学習データ不足（NOT_ENOUGH_DATA） */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description 想定外のエラー */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    read_train_heads: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrainHeads"];
                 };
             };
             /** @description 入力が不正、またはパスが範囲外 */

@@ -106,3 +106,34 @@ test('再読み込みのあいだに終わったジョブ：完了トースト�
   await nav(page).getByRole('link', { name: '受信箱・選別' }).click();
   await expect(page.getByTestId('last-job-classify')).toContainText('サーバーの再起動で中断された');
 });
+
+test('学習方法：パッチを使う方法を選ぶとパッチ格子を出し、タイルとの組み合わせが合わなければ開始できない', async ({ page }) => {
+  await page.goto('/?mock_speed=6');
+  await nav(page).getByRole('link', { name: '学習' }).click();
+  const head = page.getByRole('combobox', { name: '学習方法' });
+  await expect(head).toHaveValue('mlp');
+  await expect(page.getByRole('combobox', { name: 'パッチ格子' })).toHaveCount(0);
+
+  await head.selectOption({ label: 'Cross-Attention Transformer（1層）・分類にも torch' });
+  await expect(head).toHaveValue('patch_xattn');
+  const grid = page.getByRole('combobox', { name: 'パッチ格子' });
+  await expect(grid).toHaveValue('16');
+  await expect(page.getByText(/この正解フォルダでは約 .* 必要（データフォルダの空き/)).toBeVisible();
+  await grid.selectOption('8');
+  await expect(grid).toHaveValue('8');
+
+  // タイルをオンにすると、理由を出して開始ボタンを押せなくする
+  const tiles = page.getByRole('checkbox', { name: 'タイルも学習に使う' });
+  await tiles.click(); // 保存してから状態が変わる（check() は即時の変化を求める）
+  await expect(tiles).toBeChecked();
+  await expect(page.getByRole('alert').filter({ hasText: '選択中の学習方法では学習を始められない' })).toBeVisible();
+  await expect(page.getByRole('button', { name: '学習を開始' })).toBeDisabled();
+  await tiles.click();
+  await expect(tiles).not.toBeChecked();
+  await expect(page.getByRole('button', { name: '学習を開始' })).toBeEnabled();
+
+  // 学習すると、版の記録に学習方法とパッチ格子が出る
+  await page.getByRole('button', { name: '学習を開始' }).click();
+  await expect(page.getByText(/完了：版 \d+ を使用中にした/)).toBeVisible();
+  await expect(page.getByText(/学習方法：Cross-Attention Transformer（1層）・タイル：なし・パッチ格子：8×8/).first()).toBeVisible();
+});

@@ -17,12 +17,12 @@ def client(tmp_path: Path) -> TestClient:
 
 def test_all_apis_return_sample_responses(client: TestClient) -> None:
     results = collect_samples(client)
-    assert len(results) == 26
+    assert len(results) == 27
     for name, status, _ in results:
         assert status == 200, name
         assert (SAMPLES_DIR / f"{name}.json").exists(), f"missing sample: {name}"
     paths = set(client.get("/openapi.json").json()["paths"])
-    assert {"/api/train/summary", "/api/jobs/{job_id}/events", "/api/operations"} <= paths
+    assert {"/api/train/summary", "/api/train/heads", "/api/jobs/{job_id}/events", "/api/operations"} <= paths
 
 
 @pytest.mark.parametrize(

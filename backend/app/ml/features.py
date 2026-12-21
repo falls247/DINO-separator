@@ -6,6 +6,15 @@
 - get_or_compute は1つのジョブスレッドからだけ呼ばれる前提（念のためロックで直列化）。
   画像の読み込みと前処理だけを内部のスレッドプール（default_workers 本）で並べ、次のチャンクを推論と重ねる。
   推論・保存・進捗の報告・件数はジョブスレッドに残す（中止は report の中で送出されるため）。
+- パッチつきの構成（`patch_grid`）：全体ビューだけを抽出し（タイルを作らない）、CLS とプーリングしたパッチ格子も
+  保存する。署名とキャッシュ鍵に `:patch=<格子>:f16` が入り、既定の構成のキャッシュと混ざらない。パッチは
+  `<sha256>.patches.npy`（float16）に分けて置き、読み込みはメモリマップ（`mmap_mode="r"`）にする（16×16 でも
+  1 枚 0.5 MiB あり、全件を RAM に載せない）
+- 学習方法ごとの構成の切り替え（ADR-013）：`get_or_compute`・`has`・`signature` の `need`（FeatureNeed）が
+  パッチ格子を指定すると、その格子の構成（`_for` が作る兄弟のストア。抽出器・ロックは共有）を使う。指定しなければ
+  自分の構成。本番は既定の構成（パッチなし）で作り、パッチ特徴の学習方法のときだけパッチを抽出・保存する
+- 画像の大きさ（EXIF 回転後）を npz の `image_size` に保存し、分かればタイルの正規化座標（`tile_boxes`）を付ける。
+  `need.tile_boxes` なのに大きさがない古いキャッシュは、画像のヘッダーを読んで補い、npz に書き足す（再抽出しない）
 - 掃除：`uv run python -m app.ml.features prune --data-dir DIR --model-id ID`
 """
 
@@ -18,14 +27,17 @@ import threading
 from collections import Counter, defaultdict
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
+from typing import Any, cast
 
 import numpy as np
 
 from app.contracts.interfaces import Settings
 from app.contracts.types import (
+    FeatureNeed,
     FeatureResult,
     FeatureSignature,
     ImageFeatures,
@@ -33,17 +45,58 @@ from app.contracts.types import (
     ProgressDetail,
     ProgressFn,
 )
-from app.ml.extractor import DEFAULT_OUTPUT, OUTPUT_MODES, DinoExtractor, Extractor, ExtractorOOM
-from app.ml.preprocess import build_views, load_image
+from app.ml.extractor import (
+    DEFAULT_OUTPUT,
+    OUTPUT_MODES,
+    DinoExtractor,
+    Extractor,
+    ExtractorOOM,
+    TokenExtractor,
+)
+from app.ml.preprocess import build_views, load_image, normalized_boxes, oriented_size
 from app.store.db import Database
 
 PREPROCESS_VERSION = 2  # 2: CUDA の推論を fp16 から bf16 に変更（fp16 は DINOv3 で NaN になる）
 FEATURES_DIR = "features"
+PATCHES_SUFFIX = ".patches.npy"  # パッチ格子のファイル（<sha256>.npz の隣）
+
+
+def pool_grid(grid: np.ndarray, size: int) -> np.ndarray:
+    """パッチ格子 (h, w, D) を、各軸 size 個以下のセルへ面積平均で縮める。size が 0 なら縮めない。
+
+    小さい入力の規則：size より短い軸はそのまま（拡大しない）。軸ごとに独立に縮めるので、非正方形の画像は
+    セルの縦横比が変わるが、どのセルも元の格子の連続した矩形（行優先の並び）の平均になる。区間は
+    torch の adaptive_avg_pool2d と同じ（i 番目は floor(i*n/m) から ceil((i+1)*n/m) まで）。
+    """
+    h, w = grid.shape[:2]
+    oh, ow = (h, w) if size <= 0 else (min(h, size), min(w, size))
+    if (oh, ow) == (h, w):
+        return np.asarray(grid)
+    out = np.empty((oh, ow, grid.shape[2]), dtype=np.float32)
+    ys = [(i * h // oh, -(-(i + 1) * h // oh)) for i in range(oh)]
+    xs = [(j * w // ow, -(-(j + 1) * w // ow)) for j in range(ow)]
+    g = np.asarray(grid, dtype=np.float32)
+    for i, (y0, y1) in enumerate(ys):
+        rows = g[y0:y1].mean(axis=0)  # (w, D)
+        for j, (x0, x1) in enumerate(xs):
+            out[i, j] = rows[x0:x1].mean(axis=0)
+    return out
+
+
+def patch_params(patch_grid: int) -> str:
+    """署名・キャッシュ鍵に足す文字列。0 は全パッチ。保存は float16。"""
+    return f"patch={patch_grid or 'all'}:f16"
 
 
 def default_workers() -> int:
     """前処理のスレッド数。1コアはジョブスレッド（推論・保存）に残し、最大4本。"""
     return max(1, min(4, (os.cpu_count() or 2) - 1))
+
+
+DEFAULT_PATCH_CHANNELS = 1024  # 既定のモデル（ViT-L/16）のパッチの次元。キャッシュがないときの容量の見積もり用
+
+
+Prepared = tuple[list[np.ndarray], tuple[int, int]]  # ([全体ビュー, タイル...], EXIF 回転後の (幅, 高さ))
 
 
 def _prepare(
@@ -54,10 +107,12 @@ def _prepare(
     min_short_side: int,
     mean: tuple[float, ...],
     std: tuple[float, ...],
-) -> list[np.ndarray] | str:
-    """前処理のスレッドで動く。[全体ビュー, タイル...]、読めなければ理由の文字列。DB と Settings に触れない。"""
+    with_tiles: bool = True,
+) -> Prepared | str:
+    """前処理のスレッドで動く。([全体ビュー, タイル...], 画像の大きさ)、読めなければ理由の文字列。DB と Settings に触れない。"""
     try:
         img = load_image(path)
+        size = (int(img.size[0]), int(img.size[1]))
         g, tiles = build_views(
             img,
             long_side=long_side,
@@ -65,10 +120,11 @@ def _prepare(
             min_short_side=min_short_side,
             mean=mean,
             std=std,
+            with_tiles=with_tiles,
         )
     except Exception as exc:  # 読めない・壊れた画像
         return f"画像を読めない: {type(exc).__name__}: {str(exc)[:200]}"
-    return [g, *tiles]
+    return [g, *tiles], size
 
 
 def model_identity(settings: Settings) -> str:
@@ -82,23 +138,53 @@ def model_identity(settings: Settings) -> str:
     return settings.model_id
 
 
-def _params(settings: Settings, output: str = DEFAULT_OUTPUT) -> str:
+def _params(settings: Settings, output: str = DEFAULT_OUTPUT, patch_grid: int | None = None) -> str:
     """前処理パラメータの文字列（署名・キャッシュ鍵）。
 
-    既定の出力（連結）は従来と同じ文字列のままにし、既存のキャッシュ・学習済みモデルを無効にしない。
+    既定の出力（連結）・パッチなしは従来と同じ文字列のままにし、既存のキャッシュ・学習済みモデルを無効にしない。
     """
     base = f"{settings.long_side}:{settings.tile_overlap}:{settings.min_short_side}"
-    return base if output == DEFAULT_OUTPUT else f"{base}:out={output}"
+    if output != DEFAULT_OUTPUT:
+        base = f"{base}:out={output}"
+    return base if patch_grid is None else f"{base}:{patch_params(patch_grid)}"
 
 
 def _key_hash(model_id: str, version: int, params: str) -> str:
     return hashlib.sha1(f"{model_id}|{version}|{params}".encode()).hexdigest()[:12]
 
 
+class _Shared:
+    """構成の違う兄弟のストア（パッチ格子ごと）が共有するもの：抽出器（GPU のモデルは1つだけ読む）とロック。"""
+
+    def __init__(
+        self, injected: Extractor | None, factory: Callable[[str, Path | None], Extractor]
+    ) -> None:
+        self.lock = threading.Lock()
+        self.injected = injected
+        self.factory = factory
+        self.lazy: tuple[str, Extractor] | None = None  # (model_identity, 抽出器)
+        self.siblings: dict[int | None, CachedFeatureStore] = {}  # パッチ格子 → 構成
+
+    def extractor(self, settings: Settings) -> Extractor:
+        if self.injected is not None:
+            return self.injected
+        ident = model_identity(settings)
+        if self.lazy is None or self.lazy[0] != ident:
+            if self.lazy is not None:
+                self.lazy[1].close()
+            path = getattr(settings, "model_path", None)
+            self.lazy = (ident, self.factory(settings.model_id, path))
+        return self.lazy[1]
+
+    def current(self) -> Extractor | None:
+        return self.injected if self.injected is not None else (self.lazy[1] if self.lazy else None)
+
+
 class CachedFeatureStore:
     """Settings、Database（features テーブルは migrations/200_TB_features.sql）、抽出器を受ける。
 
     extractor を省略すると DinoExtractor を遅延生成する（model_identity が変われば作り直す）。
+    need でパッチ格子を指定された呼び出しは、その格子の兄弟のストアに回す（抽出器・ロックは共有）。
     """
 
     def __init__(
@@ -109,44 +195,93 @@ class CachedFeatureStore:
         extractor_factory: Callable[[str, Path | None], Extractor] | None = None,
         workers: int | None = None,
         output_mode: str = DEFAULT_OUTPUT,
+        patch_grid: int | None = None,
+        _shared: _Shared | None = None,
     ) -> None:
         """output_mode: 抽出器の出力（cls / patch_mean / concat）。署名とキャッシュ鍵に入る。
 
         extractor を注入する場合は、同じ出力の抽出器を渡すこと（ここでは切り替えない）。
+        patch_grid: None ならパッチを保存しない（既定）。0 以上なら全体ビューだけを抽出し、CLS とパッチ格子
+        （0 は全パッチ、正の値は各軸その数以下へ `pool_grid`）も保存する。抽出器は `embed_tokens` を持つこと。
         """
         if output_mode not in OUTPUT_MODES:
             raise ValueError(f"unknown output mode: {output_mode!r} (choose from {OUTPUT_MODES})")
+        if patch_grid is not None and patch_grid < 0:
+            raise ValueError(f"patch_grid must be >= 0: {patch_grid}")
         self._output_mode = output_mode
+        self._patch_grid = patch_grid
         self._settings = settings
         self._db = db
-        self._injected = extractor
-        self._factory = extractor_factory or partial(DinoExtractor, output=output_mode)
-        self._lazy: tuple[str, Extractor] | None = None  # (model_identity, 抽出器)
-        self._lock = threading.Lock()
+        self._shared = _shared or _Shared(extractor, extractor_factory or partial(DinoExtractor, output=output_mode))
+        self._shared.siblings.setdefault(patch_grid, self)
         self._batch_cap: int | None = None  # OOM で下げた上限。プロセス内で保持
         self._workers = max(1, workers or default_workers())  # 前処理のスレッド数
 
+    def _for(self, need: FeatureNeed | None) -> CachedFeatureStore:
+        """need の構成のストア。None・同じ格子なら自分。違う格子は兄弟を作って使い回す。"""
+        if need is None or need.patch_grid == self._patch_grid:
+            return self
+        grid = need.patch_grid
+        if grid is not None and grid < 0:
+            raise ValueError(f"patch_grid must be >= 0: {grid}")
+        store = self._shared.siblings.get(grid)
+        if store is None:
+            store = CachedFeatureStore(
+                self._settings,
+                self._db,
+                workers=self._workers,
+                output_mode=self._output_mode,
+                patch_grid=grid,
+                _shared=self._shared,
+            )
+        return store
+
     # --- FeatureStore ---
-    def signature(self) -> FeatureSignature:
+    def signature(self, need: FeatureNeed | None = None) -> FeatureSignature:
+        store = self._for(need)
         return FeatureSignature(
-            model_identity(self._settings),
+            model_identity(store._settings),
             PREPROCESS_VERSION,
-            _params(self._settings, self._output_mode),
+            _params(store._settings, store._output_mode, store._patch_grid),
+            patch_grid=store._patch_grid,
         )
 
-    def has(self, sha256: str) -> bool:
-        return self._lookup(sha256) is not None
+    def has(self, sha256: str, need: FeatureNeed | None = None) -> bool:
+        return self._for(need)._lookup(sha256) is not None
+
+    def patch_channels(self) -> int:
+        """パッチの1セルの次元。キャッシュ済みの特徴の次元から出す（連結の出力は CLS とパッチ平均の2つ分）。"""
+        with self._db.connect() as conn:
+            row = conn.execute(
+                "SELECT dim FROM features WHERE model_id=? AND preprocess_version=? LIMIT 1",
+                (model_identity(self._settings), PREPROCESS_VERSION),
+            ).fetchone()
+        if row is None or not row["dim"]:
+            return DEFAULT_PATCH_CHANNELS
+        dim = int(row["dim"])
+        return dim // 2 if self._output_mode == "concat" else dim
+
+    def stored_bytes(self, sha256: str) -> int:
+        """キャッシュのファイルの大きさ（パッチ格子のファイルを含む）。未計算なら 0。評価スクリプトの容量の計測用。"""
+        path = self._lookup(sha256)
+        if path is None:
+            return 0
+        return _file_size(path) + (_file_size(patches_path(path)) if self._patch_grid is not None else 0)
 
     def get_or_compute(
-        self, refs: Sequence[ImageRef], on_progress: ProgressFn | None = None
+        self,
+        refs: Sequence[ImageRef],
+        on_progress: ProgressFn | None = None,
+        need: FeatureNeed | None = None,
     ) -> FeatureResult:
-        with self._lock:
-            return self._run(refs, on_progress)
+        store = self._for(need)
+        with self._shared.lock:
+            return store._run(refs, on_progress, boxes=bool(need and need.tile_boxes))
 
     def release(self) -> None:
         # 抽出器は残し、モデルだけを外す（DinoExtractor は次の embed で読み直す）
-        with self._lock:
-            ex = self._injected if self._injected is not None else (self._lazy[1] if self._lazy else None)
+        with self._shared.lock:
+            ex = self._shared.current()
             if ex is not None:
                 ex.close()
 
@@ -155,7 +290,7 @@ class CachedFeatureStore:
         return (
             model_identity(self._settings),
             PREPROCESS_VERSION,
-            _params(self._settings, self._output_mode),
+            _params(self._settings, self._output_mode, self._patch_grid),
         )
 
     def _rel_path(self, sha: str) -> str:
@@ -171,7 +306,17 @@ class CachedFeatureStore:
         if row is None:
             return None
         path = self._settings.data_dir / row["rel_path"]
+        if self._patch_grid is not None and not patches_path(path).is_file():
+            return None
         return path if path.is_file() else None
+
+    def _boxes(self, size: tuple[int, int] | None, n_tiles: int) -> np.ndarray | None:
+        """画像の大きさからタイルの正規化座標。大きさが不明・タイルの数が合わない（設定と食い違う）なら None。"""
+        if size is None:
+            return None
+        s = self._settings
+        boxes = normalized_boxes(size[0], size[1], float(s.tile_overlap), int(s.min_short_side))
+        return boxes if len(boxes) == n_tiles else None
 
     def _load(self, sha: str) -> ImageFeatures | None:
         path = self._lookup(sha)
@@ -180,21 +325,48 @@ class CachedFeatureStore:
         try:
             with np.load(path) as z:
                 g, t = z["global_vec"], z["tile_vecs"]
-            return ImageFeatures(global_vec=g, tile_vecs=t)
+                cls = z["cls_vec"] if self._patch_grid is not None else None
+                size = (int(z["image_size"][0]), int(z["image_size"][1])) if "image_size" in z.files else None
+            boxes = self._boxes(size, len(t))
+            if self._patch_grid is None:
+                return ImageFeatures(global_vec=g, tile_vecs=t, tile_boxes=boxes)
+            # 読み込みはメモリマップ（使う側がバッチごとに読む）。全件を RAM に載せない
+            grid = np.load(patches_path(path), mmap_mode="r")
+            return ImageFeatures(global_vec=g, tile_vecs=t, cls_vec=cls, patches=grid, tile_boxes=boxes)
         except Exception:  # 壊れたキャッシュは未計算として扱う
             return None
 
-    def _save(self, sha: str, f: ImageFeatures) -> None:
+    def _add_boxes(self, ref: ImageRef, f: ImageFeatures) -> ImageFeatures | str:
+        """座標のない古いキャッシュに、画像のヘッダーから座標を補う（npz にも大きさを書き足す）。失敗は理由。"""
+        try:
+            size = oriented_size(ref.abs_path)
+        except Exception as exc:  # 消えた・読めない画像
+            return f"画像の大きさを読めない（タイルの座標に使う）: {type(exc).__name__}: {str(exc)[:200]}"
+        boxes = self._boxes(size, len(f.tile_vecs))
+        if boxes is None:
+            return "タイルの数がキャッシュの特徴と合わない（前処理の設定が変わった可能性）"
+        path = self._lookup(ref.sha256)
+        if path is not None:
+            try:
+                with np.load(path) as z:
+                    arrays = {k: z[k] for k in z.files}
+                arrays["image_size"] = np.asarray(size, dtype=np.int32)
+                _write_atomic(path, lambda fh: np.savez(fh, **arrays))
+            except Exception:  # 書き足せなくても今回の座標は使える（次回また読む）
+                pass
+        return replace(f, tile_boxes=boxes)
+
+    def _save(self, sha: str, f: ImageFeatures, size: tuple[int, int] | None = None) -> None:
         rel = self._rel_path(sha)
         path = self._settings.data_dir / rel
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-        try:
-            with open(tmp, "wb") as fh:
-                np.savez(fh, global_vec=f.global_vec, tile_vecs=f.tile_vecs)
-            os.replace(tmp, path)
-        finally:
-            tmp.unlink(missing_ok=True)
+        arrays: dict[str, Any] = {"global_vec": f.global_vec, "tile_vecs": f.tile_vecs}
+        if size is not None:
+            arrays["image_size"] = np.asarray(size, dtype=np.int32)
+        if f.patches is not None and f.cls_vec is not None:
+            arrays["cls_vec"] = f.cls_vec
+            _write_atomic(patches_path(path), lambda fh: np.save(fh, np.asarray(f.patches, dtype=np.float16)))
+        _write_atomic(path, lambda fh: np.savez(fh, **arrays))
         with self._db.transaction() as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO features(sha256, model_id, preprocess_version, params, "
@@ -211,25 +383,28 @@ class CachedFeatureStore:
 
     # --- 内部：計算 ---
     def _extractor(self) -> Extractor:
-        if self._injected is not None:
-            return self._injected
-        ident = model_identity(self._settings)
-        if self._lazy is None or self._lazy[0] != ident:
-            if self._lazy is not None:
-                self._lazy[1].close()
-            path = getattr(self._settings, "model_path", None)
-            self._lazy = (ident, self._factory(self._settings.model_id, path))
-        return self._lazy[1]
+        return self._shared.extractor(self._settings)
 
-    def _embed(self, ex: Extractor, arrays: list[np.ndarray]) -> list[np.ndarray] | str:
-        """同形状の配列を、OOM なら半分にして再試行しながら埋め込む。失敗は理由文字列。"""
+    def _embed(self, ex: Extractor, arrays: list[np.ndarray]) -> list[Any] | str:
+        """同形状の配列を、OOM なら半分にして再試行しながら埋め込む。失敗は理由文字列。
+
+        パッチつきの構成では、要素は (embed と同じベクトル, CLS, プーリングしたパッチ格子 float16)。
+        """
         limit = max(1, min(self._settings.batch_size, self._batch_cap or 10**9))
-        out: list[np.ndarray] = []
+        out: list[Any] = []
         i = 0
         while i < len(arrays):
             chunk = arrays[i : i + limit]
             try:
-                emb = ex.embed(np.stack(chunk))
+                emb: Any
+                if self._patch_grid is None:
+                    emb = ex.embed(np.stack(chunk))
+                else:
+                    vec, cls, grid = cast(TokenExtractor, ex).embed_tokens(np.stack(chunk))
+                    emb = [
+                        (v, c, pool_grid(gr, self._patch_grid).astype(np.float16))
+                        for v, c, gr in zip(vec, cls, grid, strict=True)
+                    ]
             except ExtractorOOM as exc:
                 if limit == 1:
                     return f"VRAM 不足（バッチ1でも失敗）: {exc}"
@@ -241,11 +416,11 @@ class CachedFeatureStore:
         return out
 
     def _compute_chunk(
-        self, ex: Extractor, items: list[tuple[str, list[np.ndarray]]], failures: dict[str, str]
+        self, ex: Extractor, items: list[tuple[str, Prepared]], failures: dict[str, str]
     ) -> dict[str, ImageFeatures]:
-        """items: (sha, [全体ビュー, タイル...])。形状ごとにまとめてバッチ化する。"""
+        """items: (sha, ([全体ビュー, タイル...], 画像の大きさ))。形状ごとにまとめてバッチ化する。"""
         groups: dict[tuple[int, ...], list[tuple[str, int, np.ndarray]]] = defaultdict(list)
-        for sha, views in items:
+        for sha, (views, _) in items:
             for idx, v in enumerate(views):
                 groups[v.shape].append((sha, idx, v))
         vecs: dict[str, dict[int, np.ndarray]] = defaultdict(dict)
@@ -258,9 +433,15 @@ class CachedFeatureStore:
             for (sha, idx, _), vec in zip(members, res, strict=True):
                 vecs[sha][idx] = vec
         done: dict[str, ImageFeatures] = {}
-        for sha, views in items:
+        for sha, (views, size) in items:
             if sha in failures:
                 continue
+            cls = grid = None
+            if self._patch_grid is not None:  # 全体ビューだけ（タイルは作っていない）
+                vecs[sha][0], cls, grid = vecs[sha][0]
+                if not (np.isfinite(cls).all() and np.isfinite(grid).all()):
+                    failures[sha] = "特徴に NaN/Inf が含まれる"
+                    continue
             g = vecs[sha][0].astype(np.float32)
             n = len(views) - 1
             if not all(np.isfinite(vecs[sha][i]).all() for i in range(n + 1)):
@@ -271,13 +452,22 @@ class CachedFeatureStore:
                 if n
                 else np.zeros((0, g.shape[0]), dtype=np.float32)
             )
-            done[sha] = ImageFeatures(global_vec=g, tile_vecs=t)
+            done[sha] = ImageFeatures(
+                global_vec=g,
+                tile_vecs=t,
+                cls_vec=None if cls is None else cls.astype(np.float32),
+                patches=grid,
+                tile_boxes=self._boxes(size, n),
+            )
         return done
 
-    def _run(self, refs: Sequence[ImageRef], on_progress: ProgressFn | None) -> FeatureResult:
+    def _run(
+        self, refs: Sequence[ImageRef], on_progress: ProgressFn | None, boxes: bool = False
+    ) -> FeatureResult:
         """件数は refs の枚数で数える（同じ sha256 の重複画像は、元の画像が済んだときに一緒に数える）。
 
         先にキャッシュ済みを数えて todo（計算が必要な枚数）を確定し、そのあと計算した枚数・失敗を数える。
+        boxes が真なら、座標のないキャッシュ済みの特徴に画像のヘッダーから座標を補う（読めなければ失敗に数える）。
         """
         s = self._settings
         total = len(refs)
@@ -302,6 +492,14 @@ class CachedFeatureStore:
                 continue
             seen.add(ref.sha256)
             cached = self._load(ref.sha256)
+            if cached is not None and boxes and cached.tile_boxes is None:
+                fixed = self._add_boxes(ref, cached)
+                if isinstance(fixed, str):
+                    failures[ref.sha256] = fixed
+                    n_failed += mult[ref.sha256]
+                    report()
+                    continue
+                cached = fixed
             if cached is not None:
                 features[ref.sha256] = cached
                 n_cached += mult[ref.sha256]
@@ -320,6 +518,7 @@ class CachedFeatureStore:
                 min_short_side=s.min_short_side,
                 mean=ex.mean,
                 std=ex.std,
+                with_tiles=self._patch_grid is None,
             )
             step = max(1, s.batch_size)
             chunks = [todo[i : i + step] for i in range(0, len(todo), step)]
@@ -332,21 +531,25 @@ class CachedFeatureStore:
                     current = ahead
                     nxt = chunks[k + 1] if k + 1 < len(chunks) else []
                     ahead = [(ref, pool.submit(prep, ref.abs_path)) for ref in nxt]
-                    items: list[tuple[str, list[np.ndarray]]] = []
+                    items: list[tuple[str, Prepared]] = []
                     for ref, fut in current:  # 投入順に受け取る（件数と報告の順を直列のときと同じにする）
-                        views = fut.result()
-                        if isinstance(views, str):
-                            failures[ref.sha256] = views
+                        prepared = fut.result()
+                        if isinstance(prepared, str):
+                            failures[ref.sha256] = prepared
                             n_failed += mult[ref.sha256]
                             report()
                         else:
-                            items.append((ref.sha256, views))
+                            items.append((ref.sha256, prepared))
+                    sizes = {sha: p[1] for sha, p in items}
                     for sha, f in self._compute_chunk(ex, items, failures).items():
                         try:
-                            self._save(sha, f)
+                            self._save(sha, f, sizes[sha])
                         except OSError as exc:
                             failures[sha] = f"キャッシュを書けない: {exc}"
                             continue
+                        if f.patches is not None:  # 計算した分も、保存したファイルのメモリマップに替えて RAM を返す
+                            reloaded = self._load(sha)
+                            f = reloaded if reloaded is not None else f
                         features[sha] = f
                     for sha, _ in items:
                         if sha in failures:
@@ -358,6 +561,21 @@ class CachedFeatureStore:
                 # 中止（report の中の JOB_CANCELLED）でも、待ちの前処理を捨て、動いている分の終了を待つ
                 pool.shutdown(wait=True, cancel_futures=True)
         return FeatureResult(features=features, failures=failures)
+
+
+def patches_path(npz: Path) -> Path:
+    """<sha256>.npz の隣のパッチ格子のファイル。"""
+    return npz.with_name(npz.name.removesuffix(".npz") + PATCHES_SUFFIX)
+
+
+def _write_atomic(path: Path, write: Callable[[Any], None]) -> None:
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    try:
+        with open(tmp, "wb") as fh:
+            write(fh)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _file_size(p: Path) -> int:
@@ -388,8 +606,14 @@ def prune(db: Database, data_dir: Path, keep_model_id: str, dry_run: bool = Fals
                         removed["bytes"] += _file_size(path)
                         path.unlink(missing_ok=True)
                         removed["files"] += 1
+                        extra = patches_path(path)  # パッチつきの構成の格子
+                        if extra.is_file():
+                            removed["bytes"] += _file_size(extra)
+                            extra.unlink(missing_ok=True)
+                            removed["files"] += 1
             else:
                 indexed.add(r["rel_path"])
+                indexed.add(patches_path(Path(r["rel_path"])).as_posix())
     if root.is_dir():
         for p in root.rglob("*"):
             if not p.is_file():

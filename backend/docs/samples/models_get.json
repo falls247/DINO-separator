@@ -6,6 +6,7 @@
   "top3_accuracy": 0.99,
   "head": null,
   "train_with_tiles": null,
+  "patch_grid": null,
   "active": false,
   "usable": true,
   "unusable_reason": null,
@@ -13,6 +14,7 @@
   "metrics": {
     "head": null,
     "train_with_tiles": null,
+    "patch_grid": null,
     "n_samples": 0,
     "n_targets": 2,
     "n_destinations": 0,

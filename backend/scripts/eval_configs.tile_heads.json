@@ -1,0 +1,7 @@
+[
+  {"name": "mlp-tiles", "head": "mlp", "train_with_tiles": true},
+  {"name": "view-mean", "head": "view_mean", "train_with_tiles": true},
+  {"name": "view-attn", "head": "view_attn", "train_with_tiles": true},
+  {"name": "view-mvt", "head": "view_mvt", "train_with_tiles": true},
+  {"name": "view-mvt-xy", "head": "view_mvt_xy", "train_with_tiles": true}
+]

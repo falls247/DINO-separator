@@ -44,6 +44,7 @@ class FakeSettings:
         self.global_weight: float = 0.5
         self.mixed_confidence: float = 0.7
         self.head: str = "logreg"  # フェイクは 2段階判定（torch なしの CI と結果を揃える）
+        self.patch_grid: int = 16
         self.upload_max_bytes: int = 50 * 1024 * 1024
         self.page_size: int = 200
         self.theme: str = "system"
@@ -75,6 +76,7 @@ def settings_to_body(s: FakeSettings) -> SettingsBody:
             global_weight=s.global_weight,
             mixed_confidence=s.mixed_confidence,
             head=cast(HeadName, s.head),
+            patch_grid=s.patch_grid,
         ),
         extractor=ExtractorSettings(
             model_id=s.model_id,
@@ -117,7 +119,7 @@ class FakeSettingsAdmin:
         s.top_k, s.min_class_size, s.second_stage = c.top_k, c.min_class_size, c.second_stage
         s.tau1, s.tau2, s.train_with_tiles = c.tau1, c.tau2, c.train_with_tiles
         s.global_weight, s.mixed_confidence = c.global_weight, c.mixed_confidence
-        s.head = c.head
+        s.head, s.patch_grid = c.head, c.patch_grid
         e = body.extractor
         s.model_id, s.long_side, s.tile_overlap = e.model_id, e.long_side, e.tile_overlap
         s.model_path = Path(e.model_path) if e.model_path else None

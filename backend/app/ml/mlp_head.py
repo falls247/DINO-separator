@@ -41,6 +41,19 @@ def effective_epochs(n_rows: int, epochs: int) -> int:
     return max(epochs, math.ceil(MIN_STEPS / per_epoch))
 
 
+def mlp_config() -> dict[str, Any]:
+    """成果物に記録する MLP の構造と学習の定数（読み取り用。推論には使わない）。"""
+    return {
+        "hidden": HIDDEN,
+        "in_dropout": IN_DROPOUT,
+        "dropout": DROPOUT,
+        "label_smoothing": LABEL_SMOOTHING,
+        "batch": BATCH,
+        "epochs_global": EPOCHS_GLOBAL,
+        "epochs_tiles": EPOCHS_TILES,
+    }
+
+
 @dataclass
 class MlpHead:
     """学習済みの重み（float32）。proba は numpy だけで計算する。"""

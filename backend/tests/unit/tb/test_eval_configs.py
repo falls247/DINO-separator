@@ -77,6 +77,14 @@ def test_eval_script_end_to_end_and_cache_reuse(tmp_path: Path, capsys: pytest.C
     assert ev.main(args) == 0  # 同じ設定の再実行では抽出しない
     again = [line.split(",") for line in out.read_text("utf-8-sig").splitlines()]
     assert all(r[head.index("extracted")] == "0" for r in again[1:])
+    # 実行ごとに新しい記録ファイル（画像集合・分割・シード・設定・結果）。前の記録は残る
+    recs = sorted((work / "eval_runs").glob("*.json"))
+    assert len(recs) == 2
+    run = json.loads(recs[0].read_text("utf-8"))["runs"][0]
+    assert run["config"] == {"name": "base"} and run["image_set"]["n_images"] == 24
+    assert run["split"]["seed"] == 0 and run["split"]["n_splits"] >= 2 and run["result"]["accuracy"] > 0.9
+    digests = {json.loads(r.read_text("utf-8"))["runs"][0]["image_set"]["digest"] for r in recs}
+    assert len(digests) == 1  # 同じ画像集合は同じ識別子
     assert (work / "data" / "dino.sqlite3").is_file() and not (lib / "dino.sqlite3").exists()
 
 
@@ -87,3 +95,78 @@ def test_eval_script_rejects_work_dir_inside_library(tmp_path: Path) -> None:
     cfgs.write_text('[{"name": "a"}]')
     with pytest.raises(SystemExit):
         ev.main([str(lib), "--configs", str(cfgs), "--work-dir", str(lib / "work"), "--fake"])
+
+
+def test_eval_script_compares_view_heads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """タイル統合ヘッドを比べられる。学習時間・更新回数・保存容量・通過した誤り・タイル枚数別の列が埋まり、シードを記録する。"""
+    torch = pytest.importorskip("torch")
+    from app.ml import view_heads
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(view_heads, "EPOCHS", 20)
+    monkeypatch.setattr(view_heads, "MIN_STEPS", 20)
+    lib, kind = tmp_path / "lib", tmp_path / "kind"
+    _make_tree(lib, 8, 0)
+    _make_tree(kind, 2, 1)
+    cfgs = tmp_path / "c.json"
+    cfgs.write_text(json.dumps([
+        {"name": "attn", "head": "view_attn", "train_with_tiles": True, "seed": 3},
+        {"name": "xy", "head": "view_mvt_xy", "train_with_tiles": True},
+    ]))
+    work, out = tmp_path / "work", tmp_path / "out.csv"
+    assert ev.main([str(lib), "--configs", str(cfgs), "--work-dir", str(work), "--kind", f"k={kind}", "--fake",
+                    "--format", "csv", "--output", str(out)]) == 0
+    rows = [line.split(",") for line in out.read_text("utf-8-sig").splitlines()]
+    got = {r[0]: dict(zip(rows[0], r, strict=True)) for r in rows[1:]}
+    for name in ("attn", "xy"):
+        r = got[name]
+        assert r["error"] == "" and float(r["accuracy"]) > 0.8
+        assert int(r["train_steps"]) > 0 and float(r["artifact_kb"]) > 0 and float(r["infer_ms"]) > 0
+        assert int(r["pass_errors"]) >= 0 and r["by_tiles"].startswith("0=")  # 小さい画像はタイルなし
+    assert got["attn"]["kind:k"] != "" and got["xy"]["kind:k"] == ""  # 座標つきは SklearnPredictor で分類できない
+    run = json.loads(next((work / "eval_runs").glob("*.json")).read_text("utf-8"))["runs"]
+    assert run[0]["split"]["seed"] == 3 and run[1]["split"]["seed"] == 0
+    assert set(run[0]["result"]["recall"]) == set(COLORS)
+
+
+def test_eval_script_rejects_invalid_patch_configs(tmp_path: Path) -> None:
+    for cfg in ({"name": "a", "head": "patch_xattn"},  # パッチ格子なし
+                {"name": "a", "head": "patch_xattn", "patch_grid": 16, "train_with_tiles": True},  # タイルは作らない
+                {"name": "a", "patch_grid": -1}, {"name": "a", "patch_grid": True}):
+        path = tmp_path / "c.json"
+        path.write_text(json.dumps([cfg]))
+        with pytest.raises(SystemExit):
+            ev.load_configs(path)
+
+
+def test_eval_script_compares_patch_heads(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """パッチ特徴のヘッドを全体画像だけの MLP と比べられる。容量・読み込み時間・パッチ数の列が埋まり、格子の形を記録する。"""
+    torch = pytest.importorskip("torch")
+    from app.ml import patch_heads
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(patch_heads, "EPOCHS", 20)
+    monkeypatch.setattr(patch_heads, "MIN_STEPS", 20)
+    lib, kind = tmp_path / "lib", tmp_path / "kind"
+    _make_tree(lib, 8, 0)
+    _make_tree(kind, 2, 1)
+    cfgs = tmp_path / "c.json"
+    cfgs.write_text(json.dumps([
+        {"name": "mlp", "head": "logreg"},
+        {"name": "xattn", "head": "patch_xattn", "patch_grid": 16},
+    ]))
+    work, out = tmp_path / "work", tmp_path / "out.csv"
+    assert ev.main([str(lib), "--configs", str(cfgs), "--work-dir", str(work), "--kind", f"k={kind}", "--fake",
+                    "--format", "csv", "--output", str(out)]) == 0
+    rows = [line.split(",") for line in out.read_text("utf-8-sig").splitlines()]
+    got = {r[0]: dict(zip(rows[0], r, strict=True)) for r in rows[1:]}
+    x = got["xattn"]
+    assert x["error"] == "" and float(x["accuracy"]) > 0.8 and int(x["extracted"]) == 24  # 別キャッシュ。評価用フォルダは抽出しない
+    assert float(x["feat_kb"]) > float(got["mlp"]["feat_kb"]) > 0 and float(x["load_ms"]) > 0
+    assert float(x["patch_tokens"]) == 14 * 16 and got["mlp"]["patch_tokens"] == ""  # 80×64 → 288×224 → 14×18 → 14×16
+    assert float(x["infer_ms"]) > 0 and int(x["train_steps"]) > 0 and float(x["rss_mb"]) > 0
+    assert x["kind:k"] == "" and got["mlp"]["kind:k"] != ""  # パッチ特徴のヘッドは SklearnPredictor で分類できない
+    run = json.loads(next((work / "eval_runs").glob("*.json")).read_text("utf-8"))["runs"]
+    assert run[1]["result"]["patch_grids"] == {"14x16": 24} and "patch=16:f16" in run[1]["feature_signature"]

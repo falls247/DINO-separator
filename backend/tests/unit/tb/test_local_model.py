@@ -79,3 +79,24 @@ def test_pick_dtype(device: str, bf16: bool, expected: str) -> None:
     from app.ml.extractor import pick_dtype
 
     assert str(pick_dtype(device, bf16)) == f"torch.{expected}"
+
+
+def test_embed_tokens_non_square_grid_excludes_registers(tmp_path: Path) -> None:
+    """パッチ格子は (縦/16, 横/16) で、レジスターを除いた並び。格子の平均はパッチ平均の出力と同じ向き（Issue #21）。"""
+    from app.ml.extractor import l2_normalize
+
+    d = _mod.make_tiny_dinov3(tmp_path / "m")
+    x = np.random.default_rng(1).normal(size=(2, 3, 48, 80)).astype(np.float32)
+    ex = DinoExtractor("unused/id", model_path=d, device="cpu")
+    vec, cls, grid = ex.embed_tokens(x)
+    assert grid.shape == (2, 3, 5, _mod.HIDDEN) and cls.shape == (2, _mod.HIDDEN)
+    assert np.allclose(vec, ex.embed(x), atol=1e-6)  # 全体の特徴は embed と同じ
+    pm = DinoExtractor("unused/id", model_path=d, device="cpu", output="patch_mean").embed(x)
+    assert np.allclose(l2_normalize(grid.mean(axis=(1, 2))), pm, atol=1e-5)
+    only_cls = DinoExtractor("unused/id", model_path=d, device="cpu", output="cls").embed(x)
+    assert np.allclose(cls, only_cls, atol=1e-6)
+    # 並びの対応：横長の入力の (行 1, 列 3) の 16 画素の区画だけを変えると、格子の同じセルが最も変わる
+    y = x.copy()
+    y[:, :, 16:32, 48:64] += 3.0
+    diff = np.abs(ex.embed_tokens(y)[2] - grid).sum(axis=-1)[0]
+    assert np.unravel_index(int(diff.argmax()), diff.shape) == (1, 3)

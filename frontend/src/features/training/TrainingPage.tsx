@@ -10,7 +10,7 @@ import { ProgressFacts } from '../../components/ProgressFacts';
 import { useJob } from '../../hooks/useJob';
 import { toast, useUi } from '../../stores';
 import { ConfusionMatrix } from './Confusion';
-import { HeadDescription, headLabel, HeadSelect } from './HeadSelect';
+import { HeadDescription, headLabel, HeadSelect, patchLabel, useHeadProblem } from './HeadSelect';
 import { TileDescription, tileLabel, TileToggle } from './TileToggle';
 import { holdRate } from './holdRate';
 import { TargetTable } from './TargetTable';
@@ -57,6 +57,7 @@ export function TrainingPage() {
   const activeVersion = models.data?.find((m) => m.active)?.version ?? null;
   const shown = selected ?? activeVersion;
   const s = summary.data;
+  const headProblem = useHeadProblem(); // 選択中の学習方法を学習できない理由（あれば開始ボタンを押せない）
 
   return (
     <div className="h-full overflow-auto p-5">
@@ -78,7 +79,7 @@ export function TrainingPage() {
               </>
             )}
             <div className="flex items-center gap-3">
-              <Button variant="primary" disabled={running || start.isPending || !s} onClick={() => start.mutate()}>
+              <Button variant="primary" disabled={running || start.isPending || !s || !!headProblem} onClick={() => start.mutate()}>
                 {running ? '学習中…' : '学習を開始'}
               </Button>
               <HeadSelect disabled={running || start.isPending} />
@@ -89,7 +90,7 @@ export function TrainingPage() {
                 {s && s.n_uncached > 0 && ` / 特徴の未計算：${s.n_uncached} 枚`}
               </span>
             </div>
-            <HeadDescription className="mt-2" />
+            <HeadDescription className="mt-2" disabled={running || start.isPending} />
             <TileDescription className="mt-1" />
             {job && !finished && <JobProgress job={job} via={via} />}
             {!running && (finished ?? latest.data) && <LastJobResult job={(finished ?? latest.data) as Job} />}
@@ -176,6 +177,7 @@ function History({ selected, onSelect }: { selected: number | null; onSelect: (v
               <div className="text-[11px] text-muted">
                 学習方法：{headLabel(m.head)}
                 {tileLabel(m.train_with_tiles) && `・${tileLabel(m.train_with_tiles)}`}
+                {patchLabel(m.patch_grid) && `・${patchLabel(m.patch_grid)}`}
               </div>
               {!m.usable && <div className="text-[11px] text-danger">{m.unusable_reason}</div>}
             </button>

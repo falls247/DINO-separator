@@ -166,11 +166,20 @@ def clone(settings: FakeSettings, bundle):  # type: ignore[no-untyped-def]
     return type(bundle)(**{**bundle.__dict__, "artifact_dir": d})
 
 
+def test_model_store_keeps_all_versions_by_default(store_env) -> None:  # type: ignore[no-untyped-def]
+    store, settings, _, bundle = store_env
+    for _ in range(KEEP_VERSIONS + 2):
+        store.save(clone(settings, bundle))
+    assert [b.version for b in store.list()] == list(range(KEEP_VERSIONS + 2, 0, -1))
+    assert (settings.data_dir / "models" / "v1").is_dir()
+
+
 def test_model_store_lifecycle(store_env) -> None:  # type: ignore[no-untyped-def]
     store, settings, sig, bundle = store_env
     v1 = store.save(clone(settings, bundle))
     assert v1.version == 1 and store.current() is None and v1.metrics["accuracy"] > 0
     assert store.activate(1) is True and store.activate(1) is False
+    settings.auto_prune_history = True
     for _ in range(KEEP_VERSIONS + 2):
         store.save(clone(settings, bundle))
     versions = [b.version for b in store.list()]

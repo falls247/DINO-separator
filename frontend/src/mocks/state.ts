@@ -88,7 +88,7 @@ const HEAD_NAMES: HeadName[] = ['mlp', 'logreg', 'view_mean', 'view_attn', 'view
 
 const DEFAULT_SETTINGS: SettingsBody = {
   paths: { library_root: LIBRARY_ROOT, temp_dir: 'D:/dino-separator/temp', unknown_dest: null, data_dir: './data' },
-  training: { excluded: [] },
+  training: { excluded: [], auto_prune_history: false },
   classifier: {
     top_k: 3,
     min_class_size: 5,
@@ -571,8 +571,12 @@ export class MockDb {
     const at = Date.now() - 20 * 60_000;
     const base = { cancel_requested: false, started_at: iso(at - 600_000), created_at: iso(at - 600_000), finished_at: iso(at) };
     const done = { done: 1, total: 1 };
+    // 実 API と同じく、終わった学習の版は一覧にあり使用中になっている
+    const version = Math.max(0, ...this.models.map((m) => m.version)) + 1;
+    for (const m of this.models) m.active = false;
+    this.models.push(this.makeModel(version, true, 1200, iso(at)));
     this.past.push(
-      { ...base, id: 'job_past_train', kind: 'train', state: 'succeeded', progress: { ...done, phase: 'evaluate' }, error: null, seen: false, result: { model_version: Math.max(0, ...this.models.map((m) => m.version)) + 1, n_images: 1200, n_failed: 2, failures: [{ path: '分類対象C/broken_001.png', reason: '画像として読み込めない' }, { path: '分類対象A/broken_002.png', reason: '画像として読み込めない' }] } },
+      { ...base, id: 'job_past_train', kind: 'train', state: 'succeeded', progress: { ...done, phase: 'evaluate' }, error: null, seen: false, result: { model_version: version, n_images: 1200, n_failed: 2, failures: [{ path: '分類対象C/broken_001.png', reason: '画像として読み込めない' }, { path: '分類対象A/broken_002.png', reason: '画像として読み込めない' }] } },
       { ...base, id: 'job_past_classify', kind: 'classify', state: 'failed', progress: { ...done, phase: 'predict' }, error: { code: 'JOB_FAILED', message: 'interrupted by server restart' }, seen: false, result: null },
     );
   }

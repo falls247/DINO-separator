@@ -68,6 +68,11 @@ test('除外設定 → 学習 → アップロード → 分類 → 保存 → �
   // 履歴にも取り消し済みで残る
   await nav(page).getByRole('link', { name: '履歴' }).click();
   await expect(page.getByText('取り消し済み').first()).toBeVisible();
+
+  // 6. 学習後に版を切り替えると、学習の結果欄は現在使用中の版を表示する
+  await nav(page).getByRole('link', { name: '学習' }).click();
+  await page.getByRole('button', { name: '使用する', disabled: false }).first().click();
+  await expect(page.getByTestId('last-job-train')).toContainText(/版 4 を作成した.*現在は版 \d+ を使用中/);
 });
 
 test('設定：モデルのフォルダを保存でき、不正なパスは入力欄の近くに出る', async ({ page }) => {

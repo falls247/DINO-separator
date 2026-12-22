@@ -2,7 +2,7 @@
 
 - 成果物：`<data_dir>/models/v{n}/`（model.joblib と meta.json）。DB の models テーブルは要約
 - 版番号は AUTOINCREMENT で、削除した版の番号は再利用しない
-- 古い版は直近 KEEP_VERSIONS 件を残す。使用中の版は消さない
+- 古い版は消さない。設定 training.auto_prune_history が true のときだけ、直近 KEEP_VERSIONS 件と使用中の版を残して削除する
 """
 
 from __future__ import annotations
@@ -124,6 +124,8 @@ class SqliteModelStore:
         return saved
 
     def _prune(self) -> None:
+        if not self._s.auto_prune_history:
+            return
         with self._db.transaction() as conn:
             rows = conn.execute(
                 "SELECT version, artifact_rel, active FROM models ORDER BY version DESC"

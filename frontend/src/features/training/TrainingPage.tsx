@@ -11,6 +11,7 @@ import { useJob } from '../../hooks/useJob';
 import { toast, useUi } from '../../stores';
 import { ConfusionMatrix } from './Confusion';
 import { HeadDescription, headLabel, HeadSelect, patchLabel, useHeadProblem } from './HeadSelect';
+import { HistoryPruneToggle } from './HistoryPruneToggle';
 import { TileDescription, tileLabel, TileToggle } from './TileToggle';
 import { holdRate } from './holdRate';
 import { TargetTable } from './TargetTable';
@@ -161,6 +162,7 @@ function History({ selected, onSelect }: { selected: number | null; onSelect: (v
   });
   return (
     <Card title="学習履歴">
+      <HistoryPruneToggle />
       {models.data?.length === 0 && <p className="text-muted">履歴なし</p>}
       <ul className="-my-1 divide-y divide-border">
         {models.data?.map((m) => (

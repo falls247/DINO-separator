@@ -1231,6 +1231,11 @@ export interface components {
         TrainingSettings: {
             /** Excluded */
             excluded?: string[];
+            /**
+             * Auto Prune History
+             * @default false
+             */
+            auto_prune_history: boolean;
         };
         /** TreeNode */
         TreeNode: {

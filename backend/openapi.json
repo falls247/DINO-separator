@@ -4838,6 +4838,11 @@
             },
             "type": "array",
             "title": "Excluded"
+          },
+          "auto_prune_history": {
+            "type": "boolean",
+            "title": "Auto Prune History",
+            "default": false
           }
         },
         "type": "object",

@@ -88,7 +88,7 @@ const HEAD_NAMES: HeadName[] = ['mlp', 'logreg', 'view_mean', 'view_attn', 'view
 
 const DEFAULT_SETTINGS: SettingsBody = {
   paths: { library_root: LIBRARY_ROOT, temp_dir: 'D:/dino-separator/temp', unknown_dest: null, data_dir: './data' },
-  training: { excluded: [] },
+  training: { excluded: [], auto_prune_history: false },
   classifier: {
     top_k: 3,
     min_class_size: 5,

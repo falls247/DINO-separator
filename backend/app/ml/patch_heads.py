@@ -22,7 +22,8 @@ from __future__ import annotations
 
 import logging
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -96,12 +97,17 @@ def _tokens(inp: HeadInput) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
 
 
 def pad_patches(inputs: Sequence[HeadInput]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """画像ごとのパッチ列を (B, P, H) の float32 に揃え、CLS (B, H) と有効位置 (B, P) を返す。ここでファイルを読む。"""
+    """画像ごとのパッチ列を (B, P, H) に揃え、CLS (B, H) と有効位置 (B, P) を返す。ここでファイルを読む。
+
+    パッチ列の型は入力のまま（キャッシュは float16）。float32 への変換は GPU などへ送った後に行う
+    （CPU で変換しながら並べると、学習の時間の大半がこの処理になる）。
+    """
     parts = [_tokens(x) for x in inputs]
     pmax = max(len(t) for _, t, _ in parts)
     h = parts[0][1].shape[1]
     cls = np.stack([c for c, _, _ in parts])
-    tok = np.zeros((len(parts), pmax, h), np.float32)
+    dtype = np.result_type(np.float16, *(t.dtype for _, t, _ in parts))
+    tok = np.zeros((len(parts), pmax, h), dtype)
     mask = np.zeros((len(parts), pmax), bool)
     for i, (_, t, m) in enumerate(parts):
         tok[i, : len(t)] = t
@@ -165,7 +171,7 @@ class PatchImageHead:
             with torch.inference_mode():
                 logits = model.to(dev)(
                     torch.from_numpy(np.ascontiguousarray(cls, dtype=np.float32)).to(dev),
-                    torch.from_numpy(np.ascontiguousarray(tok, dtype=np.float32)).to(dev),
+                    torch.from_numpy(np.ascontiguousarray(tok)).to(dev).float(),
                     torch.from_numpy(np.asarray(mask, dtype=bool)).to(dev),
                 )
                 out: np.ndarray = torch.softmax(logits.double(), dim=1).cpu().numpy()
@@ -258,6 +264,28 @@ def to_weights(model: Any, pool: str, n_layers: int, n_classes: int) -> PatchHea
     return PatchHeadWeights(pool, n_layers, int(state["cls_mean"].shape[0]), n_classes, state)
 
 
+def _load_ahead(
+    inputs: Sequence[HeadInput], batches: Sequence[np.ndarray]
+) -> Iterator[tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """バッチごとの (画像の番号, パッチ列, 有効位置) を順に返す。次のバッチは別スレッドで先に読む（先読みは1つ）。
+
+    読み込みの例外は、そのバッチを受け取る所で送出する。
+    """
+
+    def load(b: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        _, tok, mask = pad_patches([inputs[int(j)] for j in b])
+        return b, tok, mask
+
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="patch-load") as pool:
+        ahead = pool.submit(load, batches[0]) if batches else None
+        for b in batches[1:]:
+            current, ahead = ahead, pool.submit(load, b)
+            assert current is not None
+            yield current.result()
+        if ahead is not None:
+            yield ahead.result()
+
+
 def _train(
     torch: Any,
     device: str,
@@ -289,11 +317,9 @@ def _train(
     model.train()
     for _ in range(epochs):
         perm = torch.randperm(n, generator=gen).numpy()
-        for i in range(0, n, BATCH):
-            b = perm[i : i + BATCH]
-            _, tok, mask = pad_patches([inputs[int(j)] for j in b])  # バッチごとにファイルから読む
+        for b, tok, mask in _load_ahead(inputs, [perm[i : i + BATCH] for i in range(0, n, BATCH)]):
             bt = torch.from_numpy(b).to(device)
-            logits = model(cls_all[bt], torch.from_numpy(tok).to(device), torch.from_numpy(mask).to(device))
+            logits = model(cls_all[bt], torch.from_numpy(tok).to(device).float(), torch.from_numpy(mask).to(device))
             loss = f.cross_entropy(logits, yt[bt], weight=weight, label_smoothing=LABEL_SMOOTHING)
             opt.zero_grad()
             loss.backward()

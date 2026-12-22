@@ -66,7 +66,7 @@ def test_inference_rebuilds_the_trained_model_in_eval_mode(kind: str) -> None:
     cls, tok, mask = ph.pad_patches(inputs)
     assert tok.shape == (4, 256, H) and mask.sum(axis=1).tolist() == [256, 224, 15, 1]
     with torch.no_grad():
-        logits = model(torch.from_numpy(cls), torch.from_numpy(tok), torch.from_numpy(mask))  # type: ignore[operator]
+        logits = model(torch.from_numpy(cls), torch.from_numpy(tok).float(), torch.from_numpy(mask))  # type: ignore[operator]
     want = torch.softmax(logits.double(), dim=1).numpy()
     got = np.stack([o.image_proba for o in head.predict_images(inputs, 0.5, False)])
     assert np.allclose(got, want, atol=1e-6)
@@ -160,3 +160,25 @@ def test_fit_rejects_tiles_and_missing_patches(tmp_path: Path) -> None:
     with pytest.raises(AppError) as e2:
         SklearnTrainer(settings).fit(samples, feats, SIG)
     assert e2.value.code == "JOB_FAILED"
+
+
+def test_float16_patches_train_the_same_weights_as_float32() -> None:
+    """パッチは float16 のまま揃えてデバイスへ送る。float32 にしてから渡した場合と学習結果が一致する。"""
+    pytest.importorskip("torch")
+    inputs = _inputs(np.random.default_rng(3), GRIDS * 20)  # 80 枚（2 バッチ。先読みが働く）
+    wide = [replace(x, patches=[x.patches[0].astype(np.float32)]) for x in inputs]
+    assert ph.pad_patches(inputs)[1].dtype == np.float16 and ph.pad_patches(wide)[1].dtype == np.float32
+    y = np.arange(len(inputs)) % 3
+    a, b = (ph.fit_patch_head("patch_xattn", x, y, 3, epochs=2, device="cpu").weights for x in (inputs, wide))
+    assert all(np.array_equal(a.state[k], b.state[k]) for k in a.state)
+
+
+def test_load_ahead_keeps_batch_order_and_raises_load_errors() -> None:
+    inputs = _inputs(np.random.default_rng(4), GRIDS)
+    batches = [np.array([2]), np.array([0, 3]), np.array([1])]
+    assert [list(b) for b, _, _ in ph._load_ahead(inputs, batches)] == [[2], [0, 3], [1]]
+    broken = [*inputs[:3], replace(inputs[3], cls_vec=None)]
+    loaded = ph._load_ahead(broken, batches)
+    next(loaded)
+    with pytest.raises(AppError):
+        next(loaded)

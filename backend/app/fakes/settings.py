@@ -48,6 +48,7 @@ class FakeSettings:
         self.upload_max_bytes: int = 50 * 1024 * 1024
         self.page_size: int = 200
         self.theme: str = "system"
+        self.auto_prune_history: bool = False
         self._excluded: list[str] = []
 
     def excluded_paths(self) -> list[str]:
@@ -65,7 +66,7 @@ def settings_to_body(s: FakeSettings) -> SettingsBody:
             unknown_dest=str(s.unknown_dest) if s.unknown_dest else None,
             data_dir=str(s.data_dir),
         ),
-        training=TrainingSettings(excluded=s.excluded_paths()),
+        training=TrainingSettings(excluded=s.excluded_paths(), auto_prune_history=s.auto_prune_history),
         classifier=ClassifierSettings(
             top_k=s.top_k,
             min_class_size=s.min_class_size,
@@ -115,6 +116,7 @@ class FakeSettingsAdmin:
         s.unknown_dest = Path(body.paths.unknown_dest) if body.paths.unknown_dest else None
         s.data_dir = Path(body.paths.data_dir)
         s.set_excluded_paths(list(body.training.excluded))
+        s.auto_prune_history = body.training.auto_prune_history
         c = body.classifier
         s.top_k, s.min_class_size, s.second_stage = c.top_k, c.min_class_size, c.second_stage
         s.tau1, s.tau2, s.train_with_tiles = c.tau1, c.tau2, c.train_with_tiles

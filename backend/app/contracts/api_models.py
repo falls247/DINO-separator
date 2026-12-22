@@ -49,6 +49,7 @@ class PathsSettings(BaseModel):
 
 class TrainingSettings(BaseModel):
     excluded: list[str] = Field(default_factory=list)
+    auto_prune_history: bool = False  # true のときだけ、学習の保存時に古い版を削除する
 
 
 class ClassifierSettings(BaseModel):

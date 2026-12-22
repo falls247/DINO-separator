@@ -47,6 +47,7 @@ data_dir     = "./data"      # DB・特徴キャッシュ・学習済みモデ�
 
 [training]
 excluded = []                # 学習対象外フォルダ（正解ルートからの相対パス）
+auto_prune_history = false   # true：学習のたびに、新しい5版と使用中の版より古い版を削除する
 
 [classifier]
 top_k = 3                    # 候補数
@@ -354,6 +355,10 @@ class ConfigSettings:
     @property
     def theme(self) -> str:
         return self._cur().ui.theme
+
+    @property
+    def auto_prune_history(self) -> bool:
+        return self._cur().training.auto_prune_history
 
     def excluded_paths(self) -> list[str]:
         return list(self._cur().training.excluded)

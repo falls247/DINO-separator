@@ -86,10 +86,11 @@
 | `frontend/src/components/jobProgress.ts`、`ProgressFacts.tsx` | 進捗の内訳（件数・バイト数・速度・残り時間）の表示文と表示。学習画面と受信箱の分類で共用 | frontend |
 | `frontend/src/components/FolderPicker.tsx`、`folderTree.ts` | 保存先のフォルダ選択（受信箱の F）。折りたたみのツリーで、最初は最上位と第1候補の祖先だけを開く。検索中は該当するフォルダを平らに出す。表示順の計算は `folderTree.ts` | frontend |
 | `frontend/src/features/training/HeadSelect.tsx` | 学習方法の選択欄（学習画面の「学習を開始」の横。入力の単位で分けた 3 つのまとまり `HEAD_GROUPS` の 9 種類。表示名 `HEAD_LABEL` は方式名が先頭、分類にも torch が要る方法は選択肢 `headOptionLabel` にそのことを付ける。選ぶとその場で `classifier.head` を保存）、説明 `HeadDescription`（名前・要約 `HEAD_SUMMARY`・説明・必要なもの `headNeeds` を選択欄の下に出す。既定は選択中の方法だけで、チェックボックス「説明文表示」をオンにすると全種類を並べる（選び直すとその場で保存されるので、選ぶ前に読めるようにする）。「説明文表示」は画面内の状態で保存しない。選択中でない方法を今は使えない理由は、既定の表示では理由ごとに 1 行へまとめ、全表示では方法ごとに出す。パッチを使う方法ではパッチ格子の選択欄 `PatchGridSelect`（`classifier.patch_grid`）と容量の目安、学習できない理由（`GET /api/train/heads`）も出す）、学習できない理由 `useHeadProblem`（学習画面の開始ボタンを押せなくする）、版の表示名 `headLabel`・`patchLabel` | frontend |
+| `frontend/src/features/training/HistoryPruneToggle.tsx` | 学習履歴の「履歴の自動削除」のチェックボックスと説明（`training.auto_prune_history` をその場で保存。既定はオフ） | frontend |
 | `frontend/src/features/training/TileToggle.tsx` | 「タイルも学習に使う」のチェックボックス（学習画面で `HeadSelect` の隣。変えるとその場で `classifier.train_with_tiles` を保存。設定画面の「詳細」の同名項目と同じ値）、常に出す説明 `TileDescription`、版の記録の表示 `tileLabel`（「タイル：あり／なし」。記録のない古い版は出さない） | frontend |
 | `frontend/src/components/CancelJobButton.tsx` | ジョブの中止ボタン（学習画面・受信箱の分類）と、中止で終わったかの判定 `isCancelled` | frontend |
 | `frontend/src/hooks/useResumeJobs.ts` | 起動時に `GET /api/jobs` で実行中のジョブ ID を取り直し、`GET /api/jobs/latest` の未表示の終了ジョブを完了トーストで1回知らせて `POST /api/jobs/{id}/seen` で表示済みにする（`Shell` で呼ぶ） | frontend |
-| `frontend/src/components/LastJobResult.tsx` | 終わったジョブの結果欄（終了時刻、成功／失敗／中止／再起動で中断、失敗画像の一覧）。学習画面と受信箱が使う | frontend |
+| `frontend/src/components/LastJobResult.tsx` | 終わったジョブの結果欄（終了時刻、成功／失敗／中止／再起動で中断、失敗画像の一覧）。学習画面と受信箱が使う。学習画面は使用中の版を渡し、結果の版と違えば「版 N を作成した…現在は版 M を使用中」と出す | frontend |
 | `frontend/src/mocks/` | `state.ts`（モックの状態とロジック。MSW に依存しない）、`handlers.ts`（MSW の薄い層） | frontend |
 | `frontend/e2e/` | Playwright（モック使用）の通しテスト | frontend |
 | `frontend/e2e-real/`、`playwright.real.config.ts`、`scripts/e2e-real.mjs`、`scripts/make-test-data.mjs` | 実バックエンドでの E2E（テストデータ生成、バックエンドと Vite の起動・停止、再起動後の永続化と静的配信の確認） | frontend |
@@ -173,11 +174,11 @@
 | `tests/unit/tb/test_patch_features.py` | パッチ格子の縮小（拡大しない・行優先の並び・torch の adaptive_avg_pool2d と一致）、パッチつきの構成のキャッシュが既定と分かれる・全体の特徴は既定と同じ・タイルを作らない・メモリマップで読む・2回目は計算しない・格子のファイルが消えたら計算し直す、掃除が格子のファイルも扱う、既定の構成の署名が変わらずパッチを書かない・need のパッチ格子で抽出器を共有した別の構成になる・画像の大きさから座標を付ける・大きさのない古いキャッシュに座標が要るときだけヘッダーから補う（再抽出しない。読めない画像は失敗） |
 | `tests/unit/tc/test_patch_heads.py`（torch がなければ飛ばす） | パッチ特徴のヘッドの推論（成果物から組み立て直したモデルが元のモデルと一致、eval モード、CUDA がなければ CPU）、埋め草の中身・同時に予測する相手で結果が変わらない、パッチのない入力は `MODEL_NOT_READY`、学習 → 成果物（種別・設定・更新回数）、`metrics.patch_grid` に署名の格子が入る、`SklearnPredictor` はパッチつきの特徴で分類し、パッチのない特徴では `MODEL_NOT_READY`、タイルあり・パッチなしの学習は `JOB_FAILED` |
 | `tests/unit/tc/test_heads.py` | ヘッドの画像単位確率が移行前の計算（行ごとの proba → 混ぜる）と一致（タイルあり・なし）、混在判定の定義（ビュー別なし・タイル1枚・確信なし）、新項目のない版が同じ結果で読める、特徴形式の不一致・未知のヘッド種別が `MODEL_NOT_READY` |
-| `tests/unit/tc/test_tc.py` | 合成データでの正解率、版ごとのタイル学習の記録（`metrics`・`ModelSummary` の `train_with_tiles`、項目のない古い版は `None`）、cv_results.json の保存と `cv-results` API（絞り込み・並び順・ページング・古い版）、サブフォルダが独立した候補になる、少数クラスの k 近傍法、unknown・mixed、再現性、版管理 |
+| `tests/unit/tc/test_tc.py` | 合成データでの正解率、版ごとのタイル学習の記録（`metrics`・`ModelSummary` の `train_with_tiles`、項目のない古い版は `None`）、cv_results.json の保存と `cv-results` API（絞り込み・並び順・ページング・古い版）、サブフォルダが独立した候補になる、少数クラスの k 近傍法、unknown・mixed、再現性、版管理（既定では版を消さない。自動削除がオンのときだけ古い版を消す） |
 | `tests/unit/tc/test_head_selection.py` | `HeadName` と契約の集合（`VIEW_HEADS`・`BOX_HEADS`・`PATCH_HEADS`）と ml の種別の一致、`TrainPlan.need`・`bundle_need`、`train_problem`（torch・タイルとの組み合わせ）、`is_usable` が版の要る特徴の署名と比べ設定に左右されない・格子の記録がない版と未知の種別は使えない・torch がなければ推論に torch を使う版だけ使えない |
 | `tests/integration/test_head_selection_e2e.py`（torch がなければ飛ばす） | 本番の経路（HTTP → 特徴ストア → 学習 → 版 → 分類）で `patch_xattn`（選んだときだけパッチを保存、`n_uncached` がパッチつきで数える、受信箱もパッチつきで抽出、設定の格子・学習方法を変えても版の格子で分類、版の切り替え）と `view_mvt_xy`（座標つきで分類）が動く、学習できない組み合わせはジョブを作らずに 400 |
 | `tests/integration/test_pipeline_e2e.py` | 除外 → 学習 → アップロード → 分類 → 保存 → 再学習、キャッシュの再利用、stale と再分類、版の切り替え、取り消し後の再分類、設定変更で使用不可、MODEL_NOT_READY、応答の型、学習ジョブの進捗が scan → extract の順で内訳が合う、実行中のジョブの一覧 API、ハッシュ計算中の中止で計算済みのハッシュが残り版を作らず、モデルを外す |
-| `frontend/src/**/*.test.ts(x)` | 学習方法の選択欄（9 種類の名前は方式名が先頭で仮の名前を使わない、分類にも torch が要る方法の注記、まとまりの見出しが入力の単位、説明は既定で選択中の方法だけ・選び直すと切り替わる・「説明文表示」で全方法、使えない理由を既定では理由ごとにまとめる、選ぶと `classifier.head` を保存、パッチを使う方法ではパッチ格子の欄と容量の目安・選ぶと `classifier.patch_grid` を保存、学習できない理由、学習中は無効、古い版の表示名）、「タイルも学習に使う」（変えると `classifier.train_with_tiles` を保存、学習中は無効、記録のない古い版は表示しない）、混同行列のセル選択（画像一覧・古い版の案内・見つからない・0 件のセル）、設定画面の対象外フォルダ欄の追加・削除、進捗の内訳の表示文、ツリーのチェック連動、ライブラリ読込み中の不定進捗と経過秒、選択状態、キー割り当て、グリッド移動、保留率の目安、設定エラーの分解、画像の URL が中身のハッシュで変わる、保存先選択のツリーの開閉（▶ で保存しない、→ ← の開閉と親への移動、第1候補の祖先を開く、検索で閉じたフォルダも出る）、学習警告の集約 |
+| `frontend/src/**/*.test.ts(x)` | 学習方法の選択欄（9 種類の名前は方式名が先頭で仮の名前を使わない、分類にも torch が要る方法の注記、まとまりの見出しが入力の単位、説明は既定で選択中の方法だけ・選び直すと切り替わる・「説明文表示」で全方法、使えない理由を既定では理由ごとにまとめる、選ぶと `classifier.head` を保存、パッチを使う方法ではパッチ格子の欄と容量の目安・選ぶと `classifier.patch_grid` を保存、学習できない理由、学習中は無効、古い版の表示名）、「タイルも学習に使う」（変えると `classifier.train_with_tiles` を保存、学習中は無効、記録のない古い版は表示しない）、学習結果の文（版を切り替えた後は現在使用中の版を出す）、「履歴の自動削除」（既定はオフ、変えると `training.auto_prune_history` を保存）、混同行列のセル選択（画像一覧・古い版の案内・見つからない・0 件のセル）、設定画面の対象外フォルダ欄の追加・削除、進捗の内訳の表示文、ツリーのチェック連動、ライブラリ読込み中の不定進捗と経過秒、選択状態、キー割り当て、グリッド移動、保留率の目安、設定エラーの分解、画像の URL が中身のハッシュで変わる、保存先選択のツリーの開閉（▶ で保存しない、→ ← の開閉と親への移動、第1候補の祖先を開く、検索で閉じたフォルダも出る）、学習警告の集約 |
 | `frontend/e2e/flow.spec.ts` | 除外設定 → 学習 → アップロード → 分類 → 保存 → 取り消し、パッチを使う学習方法の選択（パッチ格子、タイルと合わなければ開始できない、版の記録の表示）（モック） |
 | `frontend/e2e-real/flow.spec.ts` | 実バックエンドで、上の流れに加えて該当なし保存と取り消し、ファイルが実際に移動・復元されること |
 | `frontend/e2e-real/persist.spec.ts` | バックエンドの再起動後も配色・除外・該当なし保存先が config.toml に残り、`/` の静的配信で画面に反映される |
@@ -256,7 +257,7 @@
 - 第1段・第2段の「クラス」は振り分け先（`dest_path`）。画像1枚だけの振り分け先は学習から外す。同じ sha256 は最初の1件だけ使う
 - `Settings.second_stage` は学習時にも効く。無効で学習した版は、あとで有効にしても第2段を使えない（再学習が必要）
 - τ1・τ2 の自動値は交差検証の下位 5% 点なので、学習済みの分類対象の画像も数 % は unknown になる（仕様どおり）
-- `ModelStore.current()` は使用不可になった版も返す。使う側は `is_usable` で確かめる。版番号は再利用しない。古い版は直近 5 件を残し、使用中の版は消さない
+- `ModelStore.current()` は使用不可になった版も返す。使う側は `is_usable` で確かめる。版番号は再利用しない。版は自動では消さない（既定）。`training.auto_prune_history` が true のときだけ、次の版の保存時に直近 5 件と使用中の版を残して削除する。設定を変えただけでは消えない
 - `fit` の一時フォルダ（`data_dir/models/_tmp/`）は save しなければ残る。起動時（`create_app` の lifespan）と `app.maintenance prune` で空にする。data_dir 内の削除は `maintenance._delete_in` の1か所（ユーザーのファイルを消す `remove_file_safely` とは別。data_dir の外・リンクは消さない）
 
 - 特徴キャッシュと分類器の署名は `params`（長辺・重なり・短辺下限）まで含む。長辺上限などを変えると既存の版は使用不可になり、分類は MODEL_NOT_READY になる（再学習が必要）

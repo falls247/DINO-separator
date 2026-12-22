@@ -94,7 +94,7 @@ export function TrainingPage() {
             <HeadDescription className="mt-2" disabled={running || start.isPending} />
             <TileDescription className="mt-1" />
             {job && !finished && <JobProgress job={job} via={via} />}
-            {!running && (finished ?? latest.data) && <LastJobResult job={(finished ?? latest.data) as Job} />}
+            {!running && (finished ?? latest.data) && <LastJobResult job={(finished ?? latest.data) as Job} activeVersion={models.isFetching ? undefined : (activeVersion ?? undefined)} />}
           </Card>
 
           {models.error && <ErrorNote error={models.error} onRetry={() => void models.refetch()} />}

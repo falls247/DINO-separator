@@ -1,0 +1,9 @@
+[
+  {"name": "mlp-tiles", "head": "mlp", "train_with_tiles": true},
+  {"name": "view-attn", "head": "view_attn", "train_with_tiles": true},
+  {"name": "patch-xattn-16", "head": "patch_xattn", "patch_grid": 16},
+  {"name": "hierarchical-16", "head": "hierarchical", "patch_grid": 16, "train_with_tiles": true},
+  {"name": "hierarchical-1-16", "head": "hierarchical_1", "patch_grid": 16, "train_with_tiles": true},
+  {"name": "hierarchical-mean-16", "head": "hierarchical_mean", "patch_grid": 16, "train_with_tiles": true},
+  {"name": "hierarchical-8", "head": "hierarchical", "patch_grid": 8, "train_with_tiles": true}
+]

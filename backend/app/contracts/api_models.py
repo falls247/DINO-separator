@@ -29,7 +29,8 @@ Stage2Method = Literal["logreg", "knn", "none", "mlp"]
 # 2段階判定（ロジスティック回帰）、view_*：全体とタイルをまとめて判定（タイル統合ヘッド）、patch_*：全体画像の
 # パッチ格子で判定（パッチ特徴のヘッド。パッチを別に保存する）
 HeadName = Literal[
-    "mlp", "logreg", "view_mean", "view_attn", "view_mvt", "view_mvt_xy", "patch_mean", "patch_xattn", "patch_xattn2"
+    "mlp", "logreg", "view_mean", "view_attn", "view_mvt", "view_mvt_xy", "patch_mean", "patch_xattn", "patch_xattn2",
+    "hierarchical", "hierarchical_1", "hierarchical_mean"
 ]
 HeadKind = HeadName  # 版に記録される学習方法（設定で選べるものと同じ）
 

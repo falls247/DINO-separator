@@ -23,7 +23,10 @@ from app.ml.mlp_head import MlpHead
 FEATURES_GLOBAL_TILES = "global+tiles"
 FEATURES_GLOBAL_TILES_BOXES = "global+tiles+boxes"
 FEATURES_GLOBAL_PATCHES = "global+patches"  # CLS と全体画像のパッチ格子
-PROVIDED_FEATURES = frozenset({FEATURES_GLOBAL_TILES, FEATURES_GLOBAL_TILES_BOXES, FEATURES_GLOBAL_PATCHES})
+FEATURES_VIEW_PATCHES = "global+tile-patches+boxes"
+PROVIDED_FEATURES = frozenset(
+    {FEATURES_GLOBAL_TILES, FEATURES_GLOBAL_TILES_BOXES, FEATURES_GLOBAL_PATCHES, FEATURES_VIEW_PATCHES}
+)
 
 
 @dataclass(frozen=True)
@@ -33,7 +36,9 @@ class HeadInput:
     tile_boxes: np.ndarray | None = None  # (T, 4) 座標（任意）
     patches: Sequence[np.ndarray] | None = None  # 全体＋タイルごとの (P, D)（任意）
     patch_mask: Sequence[np.ndarray] | None = None  # 各パッチの有効位置 (P,)（任意）
-    cls_vec: np.ndarray | None = None  # (D,) CLS トークンだけの特徴（任意。パッチ特徴のヘッドが使う）
+    cls_vec: np.ndarray | None = (
+        None  # (D,) CLS トークンだけの特徴（任意。パッチ特徴のヘッドが使う）
+    )
 
     def rows(self) -> np.ndarray:
         """全体ビュー、タイルの順に積んだ (1 + T, D)。"""
@@ -94,7 +99,9 @@ class MlpImageHead:
         for r in rows:
             p = allp[pos : pos + len(r)]
             pos += len(r)
-            out.append(HeadOutput(mix_rows(p, global_weight, with_tiles), p[1:] if len(p) > 1 else None))
+            out.append(
+                HeadOutput(mix_rows(p, global_weight, with_tiles), p[1:] if len(p) > 1 else None)
+            )
         return out
 
 

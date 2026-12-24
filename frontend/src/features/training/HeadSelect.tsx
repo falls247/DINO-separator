@@ -22,6 +22,9 @@ export const HEAD_LABEL: Record<Head, string> = {
   patch_mean: 'パッチ平均＋線形',
   patch_xattn: 'Cross-Attention Transformer（1層）',
   patch_xattn2: 'Cross-Attention Transformer（2層）',
+  hierarchical: '階層型 Transformer（実験・4トークン）',
+  hierarchical_1: '階層型 Transformer（実験・1トークン）',
+  hierarchical_mean: '階層型 Attention 平均（実験）',
 };
 /** 名前の下に出す、方式の中身の要約。 */
 export const HEAD_SUMMARY: Record<Head, string> = {
@@ -34,6 +37,9 @@ export const HEAD_SUMMARY: Record<Head, string> = {
   patch_mean: '画像の細部（パッチ）の平均で判定',
   patch_xattn: '画像の細部（パッチ）から注目する所を選んで判定',
   patch_xattn2: '画像の細部（パッチ）から注目する所を2段階で選んで判定',
+  hierarchical: '各ビューの細部を抽出し位置とともに統合',
+  hierarchical_1: '各ビューの細部を1トークンにまとめて統合',
+  hierarchical_mean: '各ビューの細部を抽出して平均',
 };
 export const HEAD_DESCRIPTION: Record<Head, string> = {
   mlp: 'すべての振り分け先（サブフォルダを含む保存先）を、1つのニューラルネット（MLP：多層パーセプトロン。隠れ層 1 層）で一度に見分ける。正解率を優先するときの標準の選択。',
@@ -45,6 +51,9 @@ export const HEAD_DESCRIPTION: Record<Head, string> = {
   patch_mean: '画像を 16 画素四方の小区画（パッチ）に分けた特徴を格子にまとめて保存し、その平均と画像全体の特徴で判定する。パッチを使う方法の中で最も単純で、比べる基準になる。',
   patch_xattn: 'パッチの格子から、判定に使う所を学習した 8 個の「注目」で選び出して判定する（Cross-Attention という仕組み。1 層）。細部の違いで見分けたいときに向く。',
   patch_xattn2: '「Cross-Attention Transformer（1層）」の選び出しを 2 層に重ねる。学習に時間がかかる。',
+  hierarchical: '全体画像とタイルのパッチから各4個の特徴を取り出し、位置とともに統合する。比較検証中。',
+  hierarchical_1: '階層型 Transformer の局所トークンを1個にした比較用。',
+  hierarchical_mean: '各ビューの局所特徴を平均する比較用。',
 };
 
 /** 選択欄の並びとまとまり。見出しは入力の単位（全体画像／全体画像＋タイル／パッチ）で分ける。 */
@@ -52,11 +61,13 @@ export const HEAD_GROUPS: { label: string; heads: Head[] }[] = [
   { label: '入力：全体画像の特徴', heads: ['mlp', 'logreg'] },
   { label: '入力：全体画像＋タイル（タイル統合。タイルが必要）', heads: ['view_mean', 'view_attn', 'view_mvt', 'view_mvt_xy'] },
   { label: '入力：パッチ（全体画像の細部。タイルは使わない）', heads: ['patch_mean', 'patch_xattn', 'patch_xattn2'] },
+  { label: '入力：全体画像＋タイルのパッチ（実験）', heads: ['hierarchical', 'hierarchical_1', 'hierarchical_mean'] },
 ];
 export const ALL_HEADS: Head[] = HEAD_GROUPS.flatMap((g) => g.heads);
 
-export const isPatchHead = (h: Head): boolean => h.startsWith('patch_');
-const isViewHead = (h: Head): boolean => h.startsWith('view_');
+const isHierarchicalHead = (h: Head): boolean => h.startsWith('hierarchical');
+export const isPatchHead = (h: Head): boolean => h.startsWith('patch_') || isHierarchicalHead(h);
+const isViewHead = (h: Head): boolean => h.startsWith('view_') || isHierarchicalHead(h);
 /** 分類（推論）にも torch を使う方法。 */
 export const torchToClassify = (h: Head): boolean => h === 'view_mvt' || h === 'view_mvt_xy' || isPatchHead(h);
 /** 選択欄の選択肢の文字列。分類にも torch が要る方法はそのことを名前の後ろに付ける（版の記録の表示名には付けない）。 */
@@ -81,13 +92,13 @@ export function headNeeds(h: Head): string[] {
   if (h === 'logreg') out.push('GPU・torch は不要');
   else out.push(torchToClassify(h) ? '学習と分類に torch が必要（GPU 推奨。なければ CPU で動くが遅い）' : '学習に torch が必要（GPU 推奨。なければ CPU で動くが遅い）');
   if (isViewHead(h)) out.push('「タイルも学習に使う」をオンにする');
-  if (isPatchHead(h)) out.push('「タイルも学習に使う」をオフにする', 'パッチを保存する空き容量');
+  if (isPatchHead(h)) out.push(...(isHierarchicalHead(h) ? [] : ['「タイルも学習に使う」をオフにする']), 'パッチを保存する空き容量');
   return out;
 }
 
 /** パッチを使う方法のまとまりに出す、容量の目安。 */
-export function patchStorageNote(grid: number, channels: number, nImages: number | null): string {
-  const per = patchBytes(grid, channels);
+export function patchStorageNote(grid: number, channels: number, nImages: number | null, views = 1): string {
+  const per = patchBytes(grid, channels) * views;
   const total = nImages != null ? `、この正解フォルダ（${nImages.toLocaleString()} 枚）で約 ${fmtSize(per * nImages)}` : '';
   return `パッチは特徴とは別に保存する。格子 ${grid}×${grid} で 1 枚あたり最大 約 ${fmtSize(per)}${total}。最初の学習で全画像のパッチを抽出する（受信箱の画像も分類のときに抽出する）`;
 }
@@ -147,7 +158,7 @@ export function HeadSelect({ disabled }: { disabled: boolean }) {
 }
 
 /** パッチ格子の選択欄（パッチを使う方法を選んでいるときだけ出す）。選ぶとその場で classifier.patch_grid を保存する。 */
-export function PatchGridSelect({ disabled, channels }: { disabled: boolean; channels: number }) {
+export function PatchGridSelect({ disabled, channels, views = 1 }: { disabled: boolean; channels: number; views?: number }) {
   const { patchGrid, ready } = useHead();
   const save = useSaveSettings();
   const choices = [...new Set<number>([...PATCH_GRID_CHOICES, patchGrid])].sort((a, b) => a - b);
@@ -168,7 +179,7 @@ export function PatchGridSelect({ disabled, channels }: { disabled: boolean; cha
       >
         {choices.map((g) => (
           <option key={g} value={g}>
-            {g}×{g}（1 枚あたり最大 約 {fmtSize(patchBytes(g, channels))}）
+            {g}×{g}（1 枚あたり最大 約 {fmtSize(patchBytes(g, channels) * views)}）
           </option>
         ))}
       </select>
@@ -232,7 +243,7 @@ export function HeadDescription({ className = '', disabled = false }: { classNam
   const status = new Map((heads.data?.heads ?? []).map((h) => [h.head, h]));
   const env = environmentNote(heads.data);
   const free = heads.data?.free_bytes;
-  const required = isPatchHead(head) && nImages != null ? patchBytes(patchGrid, channels) * nImages : null;
+  const required = isPatchHead(head) && nImages != null ? patchBytes(patchGrid, channels) * nImages * (isHierarchicalHead(head) ? 9 : 1) : null;
   const unavailable = showAll ? [] : unavailableByReason(heads.data, head);
   const groups = showAll ? HEAD_GROUPS : HEAD_GROUPS.filter((g) => g.heads.includes(head)).map((g) => ({ ...g, heads: [head] }));
   return (
@@ -249,7 +260,7 @@ export function HeadDescription({ className = '', disabled = false }: { classNam
         )}
         {isPatchHead(head) && (
           <div className="space-y-1">
-            <PatchGridSelect disabled={disabled} channels={channels} />
+            <PatchGridSelect disabled={disabled} channels={channels} views={isHierarchicalHead(head) ? 9 : 1} />
             <p>
               画像の細部を、縦横それぞれ最大 {patchGrid} 個の区画にまとめて保存する。細かいほど容量が増える。
               {required != null && `この正解フォルダでは約 ${fmtSize(required)} 必要`}
@@ -262,7 +273,7 @@ export function HeadDescription({ className = '', disabled = false }: { classNam
         {groups.map((g) => (
           <section key={g.label} aria-label={g.label}>
             <h4 className="font-bold">{g.label}</h4>
-            {g.heads.some(isPatchHead) && <p className="pl-2">{patchStorageNote(patchGrid, channels, nImages)}</p>}
+            {g.heads.some(isPatchHead) && <p className="pl-2">{patchStorageNote(patchGrid, channels, nImages, g.heads.some(isHierarchicalHead) ? 9 : 1)}</p>}
             <ul className="space-y-1 pl-2">
               {g.heads.map((h) => (
                 <HeadItem key={h} h={h} selected={h === head} st={status.get(h)} />

@@ -562,7 +562,7 @@ export interface components {
              * @default mlp
              * @enum {string}
              */
-            head: "mlp" | "logreg" | "view_mean" | "view_attn" | "view_mvt" | "view_mvt_xy" | "patch_mean" | "patch_xattn" | "patch_xattn2";
+            head: "mlp" | "logreg" | "view_mean" | "view_attn" | "view_mvt" | "view_mvt_xy" | "patch_mean" | "patch_xattn" | "patch_xattn2" | "hierarchical" | "hierarchical_1" | "hierarchical_mean";
             /**
              * Patch Grid
              * @default 16
@@ -701,7 +701,7 @@ export interface components {
              * Head
              * @enum {string}
              */
-            head: "mlp" | "logreg" | "view_mean" | "view_attn" | "view_mvt" | "view_mvt_xy" | "patch_mean" | "patch_xattn" | "patch_xattn2";
+            head: "mlp" | "logreg" | "view_mean" | "view_attn" | "view_mvt" | "view_mvt_xy" | "patch_mean" | "patch_xattn" | "patch_xattn2" | "hierarchical" | "hierarchical_1" | "hierarchical_mean";
             /** Available */
             available: boolean;
             /** Reason */
@@ -944,7 +944,7 @@ export interface components {
             /** Top3 Accuracy */
             top3_accuracy?: number | null;
             /** Head */
-            head?: ("mlp" | "logreg" | "view_mean" | "view_attn" | "view_mvt" | "view_mvt_xy" | "patch_mean" | "patch_xattn" | "patch_xattn2") | null;
+            head?: ("mlp" | "logreg" | "view_mean" | "view_attn" | "view_mvt" | "view_mvt_xy" | "patch_mean" | "patch_xattn" | "patch_xattn2" | "hierarchical" | "hierarchical_1" | "hierarchical_mean") | null;
             /** Train With Tiles */
             train_with_tiles?: boolean | null;
             /** Patch Grid */
@@ -976,7 +976,7 @@ export interface components {
             /** Top3 Accuracy */
             top3_accuracy?: number | null;
             /** Head */
-            head?: ("mlp" | "logreg" | "view_mean" | "view_attn" | "view_mvt" | "view_mvt_xy" | "patch_mean" | "patch_xattn" | "patch_xattn2") | null;
+            head?: ("mlp" | "logreg" | "view_mean" | "view_attn" | "view_mvt" | "view_mvt_xy" | "patch_mean" | "patch_xattn" | "patch_xattn2" | "hierarchical" | "hierarchical_1" | "hierarchical_mean") | null;
             /** Train With Tiles */
             train_with_tiles?: boolean | null;
             /** Patch Grid */
@@ -1169,7 +1169,7 @@ export interface components {
         /** TrainMetrics */
         TrainMetrics: {
             /** Head */
-            head?: ("mlp" | "logreg" | "view_mean" | "view_attn" | "view_mvt" | "view_mvt_xy" | "patch_mean" | "patch_xattn" | "patch_xattn2") | null;
+            head?: ("mlp" | "logreg" | "view_mean" | "view_attn" | "view_mvt" | "view_mvt_xy" | "patch_mean" | "patch_xattn" | "patch_xattn2" | "hierarchical" | "hierarchical_1" | "hierarchical_mean") | null;
             /** Train With Tiles */
             train_with_tiles?: boolean | null;
             /** Patch Grid */

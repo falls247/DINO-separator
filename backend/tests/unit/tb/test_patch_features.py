@@ -122,6 +122,34 @@ def _lib(tmp_path: Path) -> list[ImageRef]:
     return refs
 
 
+def test_view_patch_cache_has_distinct_signature_and_preserves_layout(tmp_path: Path) -> None:
+    store = _store(tmp_path, None, ColorExtractor())
+    refs = _lib(tmp_path)
+    need = FeatureNeed(patch_grid=8, tile_boxes=True, view_patches=True)
+    assert store.signature(need) != store.signature(FeatureNeed(patch_grid=8))
+    first = store.get_or_compute(refs, need=need)
+    assert not first.failures
+    for ref in refs:
+        value = first.features[ref.sha256]
+        assert value.view_patches is not None and value.tile_boxes is not None
+        assert len(value.view_patches) == len(value.tile_vecs) + 1
+        assert len(value.tile_boxes) == len(value.tile_vecs)
+        assert all(isinstance(patch, np.memmap) for patch in value.view_patches)
+    calls = store._shared.injected.embedded_images
+    second = store.get_or_compute(refs, need=need)
+    assert not second.failures and store._shared.injected.embedded_images == calls
+    sub = store._for(need)
+    assert sub.stored_bytes(refs[0].sha256) > 0
+    npz = sub._lookup(refs[0].sha256)
+    assert npz is not None and patches_path(npz).is_file()
+    prune(store._db, store._settings.data_dir, FAKE_MODEL_ID)
+    assert npz.is_file() and patches_path(npz).is_file()
+    removed = prune(store._db, store._settings.data_dir, "other-model")
+    assert not npz.exists() and not patches_path(npz).exists() and removed["files"] == 2 * len(refs)
+    with pytest.raises(ValueError):
+        CachedFeatureStore(store._settings, store._db, extractor=ColorExtractor(), patch_grid=None, view_patches=True)
+
+
 def test_default_store_keeps_signature_and_routes_patch_need_to_separate_cache(tmp_path: Path) -> None:
     """既定の構成（学習方法 mlp）は署名・キャッシュを変えず、パッチを書かない。need でパッチ格子を指定すると、
     抽出器を共有した別の構成（署名・キャッシュも別）で取る（ADR-013）。"""

@@ -141,6 +141,43 @@ def test_eval_script_rejects_invalid_patch_configs(tmp_path: Path) -> None:
             ev.load_configs(path)
 
 
+def test_eval_hierarchical_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    torch = pytest.importorskip("torch")
+    from app.ml import hierarchical
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(hierarchical, "EPOCHS", 2)
+    monkeypatch.setattr(hierarchical, "MIN_STEPS", 2)
+    lib = tmp_path / "lib"
+    _make_tree(lib, 4, 0)
+    cfgs = tmp_path / "config.json"
+    cfgs.write_text(json.dumps([{"name": "hierarchy", "head": "hierarchical", "patch_grid": 8,
+                                 "train_with_tiles": True}]))
+    out = tmp_path / "out.csv"
+    assert ev.main([str(lib), "--configs", str(cfgs), "--work-dir", str(tmp_path / "work"), "--fake",
+                    "--format", "csv", "--output", str(out)]) == 0
+    lines = [line.split(",") for line in out.read_text("utf-8-sig").splitlines()]
+    result = dict(zip(lines[0], lines[1], strict=True))
+    assert result["error"] == "" and result["accuracy"] and float(result["infer_ms"]) > 0
+    assert float(result["feat_kb"]) > 0 and float(result["load_ms"]) > 0
+    assert float(result["patch_tokens"]) > 0 and int(result["train_steps"]) > 0
+    assert float(result["artifact_kb"]) > 0
+
+
+def test_eval_script_rejects_invalid_hierarchical_configs(tmp_path: Path) -> None:
+    for cfg in (
+        {"name": "a", "head": "hierarchical", "train_with_tiles": True},
+        {"name": "a", "head": "hierarchical", "patch_grid": 8},
+        {"name": "a", "head": "hierarchical", "patch_grid": 8, "train_with_tiles": False},
+    ):
+        path = tmp_path / "c.json"
+        path.write_text(json.dumps([cfg]))
+        with pytest.raises(SystemExit):
+            ev.load_configs(path)
+    preset = ev.load_configs(Path(__file__).parents[3] / "scripts" / "eval_configs.hierarchical.json")
+    assert {c["head"] for c in preset} >= {"hierarchical", "hierarchical_1", "hierarchical_mean"}
+
+
 def test_eval_script_compares_patch_heads(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """パッチ特徴のヘッドを全体画像だけの MLP と比べられる。容量・読み込み時間・パッチ数の列が埋まり、格子の形を記録する。"""
     torch = pytest.importorskip("torch")

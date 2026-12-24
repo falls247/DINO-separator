@@ -8,15 +8,18 @@
 - --configs：設定の一覧（JSON の配列）。例は scripts/eval_configs.example.json。タイル統合ヘッドの比較（Issue #20）は
   scripts/eval_configs.tile_heads.json（同じ画像・同じ分割で、タイルありの現行 MLP と比べる）。パッチ特徴のヘッドの
   比較（Issue #21）は scripts/eval_configs.patch_heads.json（全体画像だけの現行 MLP、タイルありの現行 MLP と比べる）。
+  階層型ヘッドの比較（Issue #22）は scripts/eval_configs.hierarchical.json（タイルありの MLP・view_attn・patch_xattn と比べる）。
   各要素のキー：name（必須）、long_side、tile_overlap、min_short_side、batch_size、model_id、model_path、
   output（cls / patch_mean / concat）、head（mlp / logreg / view_mean / view_attn / view_mvt / view_mvt_xy /
-  patch_mean / patch_xattn / patch_xattn2。省略時は logreg。view_* は全体とタイルを統合するヘッドで設定画面からは
-  選べない。view_mean は単純平均、view_attn は Attention MIL、view_mvt は Multi-View Transformer、view_mvt_xy は
-  タイル座標の埋め込みつき。patch_* は全体画像の CLS とパッチ格子を使うヘッドで、patch_xattn は 8 個の Query の
-  Cross-Attention 1 層、patch_xattn2 は 2 層、patch_mean はパッチ列の単純平均の対照条件）、train_with_tiles、
+  patch_mean / patch_xattn / patch_xattn2 / hierarchical / hierarchical_1 / hierarchical_mean。省略時は logreg。
+  view_* は全体とタイルを統合するヘッドで設定画面からは選べない。view_mean は単純平均、view_attn は Attention MIL、
+  view_mvt は Multi-View Transformer、view_mvt_xy はタイル座標の埋め込みつき。patch_* は全体画像の CLS とパッチ格子を使う
+  ヘッドで、patch_xattn は 8 個の Query の Cross-Attention 1 層、patch_xattn2 は 2 層、patch_mean はパッチ列の単純平均の
+  対照条件。hierarchical_* は全体画像と全タイルのパッチ格子・タイル座標を使う階層型ヘッドで、train_with_tiles=true と
+  patch_grid が必須）、train_with_tiles、
   global_weight、second_stage、min_class_size、tau1、tau2、seed（交差検証の分割と学習の乱数。省略時は trainer.SEED）、
-  patch_grid（パッチ格子を保存する特徴にする。各軸この数以下へ面積平均で縮める。0 は全パッチ。patch_* では必須。
-  全体画像だけを抽出し、タイルを作らないので train_with_tiles とは併用できない。キャッシュは格子ごとに別）。
+  patch_grid（パッチ格子を保存する特徴にする。各軸この数以下へ面積平均で縮める。0 は全パッチ。patch_* と hierarchical_*
+  では必須。patch_* は全体画像だけを抽出しタイルを作らないので train_with_tiles とは併用できない。キャッシュは構成ごとに別）。
   全パッチ（patch_grid=0）は 768×768 で 1 枚約 4.5 MiB になる。先に少数画像の正解フォルダで feat_kb を測ってから使う。
 - --work-dir：作業用の data_dir（特徴キャッシュ・DB）。リポジトリと LIBRARY_ROOT の外に置く（本番の data_dir は使わない）。
   特徴キャッシュは設定間・実行間で再利用する。同じ設定の再実行では抽出しない（抽出枚数が 0 になる）。
@@ -65,12 +68,13 @@ import joblib
 import numpy as np
 
 from app.contracts.errors import AppError
-from app.contracts.types import ImageFeatures, ImageRef, ProgressDetail, TrainingSample
+from app.contracts.types import FeatureNeed, ImageFeatures, ImageRef, ProgressDetail, TrainingSample
 from app.fakes.settings import FakeSettings
 from app.ml import trainer as trainer_mod
 from app.ml.extractor import DEFAULT_OUTPUT, OUTPUT_MODES, DinoExtractor, Extractor
 from app.ml.features import CachedFeatureStore
 from app.ml.heads import FEATURES_GLOBAL_TILES, HeadInput
+from app.ml.hierarchical import HIERARCHICAL_KINDS
 from app.ml.patch_heads import PATCH_KINDS
 from app.ml.predictor import SklearnPredictor
 from app.ml.trainer import ARTIFACT_FILE, CV_RESULTS_FILE, SEED, ClassifierArtifact, SklearnTrainer
@@ -238,10 +242,12 @@ def load_configs(path: Path) -> list[dict[str, Any]]:
         grid = c.get("patch_grid")
         if grid is not None and (isinstance(grid, bool) or not isinstance(grid, int) or grid < 0):
             raise SystemExit(f"設定 {c['name']} の patch_grid は 0 以上の整数（0 は全パッチ）")
-        if grid is not None and c.get("train_with_tiles"):
+        if grid is not None and c.get("train_with_tiles") and c.get("head") not in HIERARCHICAL_KINDS:
             raise SystemExit(f"設定 {c['name']}：patch_grid の特徴はタイルを作らない（train_with_tiles と併用できない）")
-        if c.get("head") in PATCH_KINDS and grid is None:
+        if (c.get("head") in PATCH_KINDS or c.get("head") in HIERARCHICAL_KINDS) and grid is None:
             raise SystemExit(f"設定 {c['name']}：head {c['head']} には patch_grid が必要")
+        if c.get("head") in HIERARCHICAL_KINDS and not c.get("train_with_tiles"):
+            raise SystemExit(f"設定 {c['name']}：階層型には train_with_tiles が必要")
     return raw
 
 
@@ -289,7 +295,10 @@ class Evaluator:
         return s
 
     def _extract(
-        self, store: CachedFeatureStore, samples: Sequence[TrainingSample]
+        self,
+        store: CachedFeatureStore,
+        samples: Sequence[TrainingSample],
+        need: FeatureNeed | None = None,
     ) -> tuple[dict[str, ImageFeatures], int, float]:
         """(特徴, 抽出した枚数, 抽出にかかった秒) を返す。"""
         last: list[ProgressDetail | None] = [None]
@@ -299,7 +308,7 @@ class Evaluator:
 
         refs = [s.ref for s in samples]
         t0 = time.perf_counter()
-        res = store.get_or_compute(refs, on_progress)
+        res = store.get_or_compute(refs, on_progress, need)
         dt = time.perf_counter() - t0
         n = last[0].computed if last[0] is not None else 0
         return res.features, n, dt
@@ -314,15 +323,28 @@ class Evaluator:
         s = self._settings(cfg)
         output = cfg.get("output", DEFAULT_OUTPUT)
         ex = self._extractor(s.model_id, s.model_path, output)
-        store = CachedFeatureStore(s, self.db, extractor=ex, output_mode=output, patch_grid=cfg.get("patch_grid"))
+        store = CachedFeatureStore(s, self.db, extractor=ex, output_mode=output, patch_grid=cfg.get("patch_grid"),
+                                   view_patches=cfg.get("head") in HIERARCHICAL_KINDS)
         try:
             torch = _torch()
             if torch is not None:
                 torch.cuda.reset_peak_memory_stats()
-            feats, n, dt = self._extract(store, samples)
+            head_name = cfg.get("head")
+            need = FeatureNeed(
+                patch_grid=cfg.get("patch_grid"),
+                tile_boxes=bool(
+                    cfg.get("train_with_tiles")
+                    and (
+                        head_name in HIERARCHICAL_KINDS
+                        or (head_name in VIEW_KINDS and VIEW_KINDS[head_name][1])
+                    )
+                ),
+                view_patches=head_name in HIERARCHICAL_KINDS,
+            )
+            feats, n, dt = self._extract(store, samples, need)
             # パッチつきの特徴のヘッドは --kind を評価しない（SklearnPredictor で分類できない）ので、評価用フォルダは抽出しない
             for ks in kinds.values() if cfg.get("patch_grid") is None else []:
-                f, n2, dt2 = self._extract(store, ks)
+                f, n2, dt2 = self._extract(store, ks, need)
                 feats.update(f)
                 n, dt = n + n2, dt + dt2
             row.extracted = n
@@ -338,6 +360,14 @@ class Evaluator:
             if grids:
                 row.patch_tokens = float(np.mean([h * w for h, w in grids]))
                 row.patch_grids = {f"{h}x{w}": n for (h, w), n in sorted(Counter(grids).items())}
+            else:
+                view_totals = [
+                    sum(len(p) for p in f.view_patches)
+                    for x in samples
+                    if (f := feats.get(x.ref.sha256)) is not None and f.view_patches is not None
+                ]
+                if view_totals:
+                    row.patch_tokens = float(np.mean(view_totals))
 
             store.release()  # 学習のピーク VRAM に抽出器を入れない
             if torch is not None:
@@ -403,6 +433,9 @@ def storage_cost(store: CachedFeatureStore, samples: Sequence[TrainingSample]) -
     for f in loaded.values():
         if f.patches is not None:
             np.asarray(f.patches, dtype=np.float32)  # メモリマップを実際に読む
+        if f.view_patches is not None:
+            for patch in f.view_patches:
+                np.asarray(patch, dtype=np.float32)
     dt = time.perf_counter() - t0
     return float(np.mean(sizes)) / 1024, dt / max(1, len(loaded)) * 1000
 
@@ -447,6 +480,9 @@ def infer_ms(
     inputs = []
     for x in xs:
         f = feats[x.ref.sha256]
+        if art.head in HIERARCHICAL_KINDS:
+            inputs.append(trainer_mod.head_input(art.head, bool(art.train_with_tiles), f))
+            continue
         boxes = normalized_tile_boxes(x.ref.abs_path, float(s.tile_overlap), int(s.min_short_side)) if use_xy else None
         patches = None if f.patches is None else [f.patches.reshape(-1, f.patches.shape[-1])]
         inputs.append(HeadInput(f.global_vec, f.tile_vecs, boxes, patches=patches, cls_vec=f.cls_vec))

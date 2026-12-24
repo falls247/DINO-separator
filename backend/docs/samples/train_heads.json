@@ -44,6 +44,21 @@
       "head": "patch_xattn2",
       "available": true,
       "reason": null
+    },
+    {
+      "head": "hierarchical",
+      "available": false,
+      "reason": "全体とタイルをまとめて判定する方法はタイルが必要。「タイルも学習に使う」をオンにする"
+    },
+    {
+      "head": "hierarchical_1",
+      "available": false,
+      "reason": "全体とタイルをまとめて判定する方法はタイルが必要。「タイルも学習に使う」をオンにする"
+    },
+    {
+      "head": "hierarchical_mean",
+      "available": false,
+      "reason": "全体とタイルをまとめて判定する方法はタイルが必要。「タイルも学習に使う」をオンにする"
     }
   ],
   "torch_available": true,

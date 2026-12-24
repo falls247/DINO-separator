@@ -163,7 +163,7 @@ class _Shared:
         self.injected = injected
         self.factory = factory
         self.lazy: tuple[str, Extractor] | None = None  # (model_identity, 抽出器)
-        self.siblings: dict[int | None, CachedFeatureStore] = {}  # パッチ格子 → 構成
+        self.siblings: dict[tuple[int | None, bool], CachedFeatureStore] = {}
 
     def extractor(self, settings: Settings) -> Extractor:
         if self.injected is not None:
@@ -196,6 +196,7 @@ class CachedFeatureStore:
         workers: int | None = None,
         output_mode: str = DEFAULT_OUTPUT,
         patch_grid: int | None = None,
+        view_patches: bool = False,
         _shared: _Shared | None = None,
     ) -> None:
         """output_mode: 抽出器の出力（cls / patch_mean / concat）。署名とキャッシュ鍵に入る。
@@ -208,23 +209,26 @@ class CachedFeatureStore:
             raise ValueError(f"unknown output mode: {output_mode!r} (choose from {OUTPUT_MODES})")
         if patch_grid is not None and patch_grid < 0:
             raise ValueError(f"patch_grid must be >= 0: {patch_grid}")
+        if view_patches and patch_grid is None:
+            raise ValueError("view_patches requires patch_grid")
         self._output_mode = output_mode
         self._patch_grid = patch_grid
+        self._view_patches = view_patches
         self._settings = settings
         self._db = db
         self._shared = _shared or _Shared(extractor, extractor_factory or partial(DinoExtractor, output=output_mode))
-        self._shared.siblings.setdefault(patch_grid, self)
+        self._shared.siblings.setdefault((patch_grid, view_patches), self)
         self._batch_cap: int | None = None  # OOM で下げた上限。プロセス内で保持
         self._workers = max(1, workers or default_workers())  # 前処理のスレッド数
 
     def _for(self, need: FeatureNeed | None) -> CachedFeatureStore:
         """need の構成のストア。None・同じ格子なら自分。違う格子は兄弟を作って使い回す。"""
-        if need is None or need.patch_grid == self._patch_grid:
+        if need is None or (need.patch_grid, need.view_patches) == (self._patch_grid, self._view_patches):
             return self
         grid = need.patch_grid
         if grid is not None and grid < 0:
             raise ValueError(f"patch_grid must be >= 0: {grid}")
-        store = self._shared.siblings.get(grid)
+        store = self._shared.siblings.get((grid, need.view_patches))
         if store is None:
             store = CachedFeatureStore(
                 self._settings,
@@ -232,6 +236,7 @@ class CachedFeatureStore:
                 workers=self._workers,
                 output_mode=self._output_mode,
                 patch_grid=grid,
+                view_patches=need.view_patches,
                 _shared=self._shared,
             )
         return store
@@ -242,7 +247,7 @@ class CachedFeatureStore:
         return FeatureSignature(
             model_identity(store._settings),
             PREPROCESS_VERSION,
-            _params(store._settings, store._output_mode, store._patch_grid),
+            store._key()[2],
             patch_grid=store._patch_grid,
         )
 
@@ -290,7 +295,7 @@ class CachedFeatureStore:
         return (
             model_identity(self._settings),
             PREPROCESS_VERSION,
-            _params(self._settings, self._output_mode, self._patch_grid),
+            _params(self._settings, self._output_mode, self._patch_grid) + (":views-v1" if self._view_patches else ""),
         )
 
     def _rel_path(self, sha: str) -> str:
@@ -326,12 +331,18 @@ class CachedFeatureStore:
             with np.load(path) as z:
                 g, t = z["global_vec"], z["tile_vecs"]
                 cls = z["cls_vec"] if self._patch_grid is not None else None
+                lengths = z["view_lengths"] if self._view_patches else None
                 size = (int(z["image_size"][0]), int(z["image_size"][1])) if "image_size" in z.files else None
             boxes = self._boxes(size, len(t))
             if self._patch_grid is None:
                 return ImageFeatures(global_vec=g, tile_vecs=t, tile_boxes=boxes)
             # 読み込みはメモリマップ（使う側がバッチごとに読む）。全件を RAM に載せない
             grid = np.load(patches_path(path), mmap_mode="r")
+            if lengths is not None:
+                if len(lengths) != len(t) + 1 or np.any(lengths <= 0) or int(lengths.sum()) != len(grid):
+                    return None
+                patches = tuple(np.split(grid, np.cumsum(lengths)[:-1]))
+                return ImageFeatures(global_vec=g, tile_vecs=t, cls_vec=cls, tile_boxes=boxes, view_patches=patches)
             return ImageFeatures(global_vec=g, tile_vecs=t, cls_vec=cls, patches=grid, tile_boxes=boxes)
         except Exception:  # 壊れたキャッシュは未計算として扱う
             return None
@@ -363,7 +374,12 @@ class CachedFeatureStore:
         arrays: dict[str, Any] = {"global_vec": f.global_vec, "tile_vecs": f.tile_vecs}
         if size is not None:
             arrays["image_size"] = np.asarray(size, dtype=np.int32)
-        if f.patches is not None and f.cls_vec is not None:
+        if f.view_patches is not None and f.cls_vec is not None:
+            vp = f.view_patches
+            arrays["cls_vec"] = f.cls_vec
+            arrays["view_lengths"] = np.asarray([len(patch) for patch in vp], dtype=np.int64)
+            _write_atomic(patches_path(path), lambda fh: np.save(fh, np.concatenate(vp).astype(np.float16)))
+        elif f.patches is not None and f.cls_vec is not None:
             arrays["cls_vec"] = f.cls_vec
             _write_atomic(patches_path(path), lambda fh: np.save(fh, np.asarray(f.patches, dtype=np.float16)))
         _write_atomic(path, lambda fh: np.savez(fh, **arrays))
@@ -437,7 +453,17 @@ class CachedFeatureStore:
             if sha in failures:
                 continue
             cls = grid = None
-            if self._patch_grid is not None:  # 全体ビューだけ（タイルは作っていない）
+            view_patches = None
+            if self._view_patches:
+                parts = [vecs[sha][i] for i in range(len(views))]
+                if any(not np.isfinite(part[1]).all() or not np.isfinite(part[2]).all() for part in parts):
+                    failures[sha] = "特徴に NaN/Inf が含まれる"
+                    continue
+                cls = parts[0][1]
+                view_patches = tuple(part[2].reshape(-1, part[2].shape[-1]) for part in parts)
+                for i, part in enumerate(parts):
+                    vecs[sha][i] = part[0]
+            elif self._patch_grid is not None:  # 全体ビューだけ（タイルは作っていない）
                 vecs[sha][0], cls, grid = vecs[sha][0]
                 if not (np.isfinite(cls).all() and np.isfinite(grid).all()):
                     failures[sha] = "特徴に NaN/Inf が含まれる"
@@ -458,6 +484,7 @@ class CachedFeatureStore:
                 cls_vec=None if cls is None else cls.astype(np.float32),
                 patches=grid,
                 tile_boxes=self._boxes(size, n),
+                view_patches=view_patches,
             )
         return done
 
@@ -518,7 +545,7 @@ class CachedFeatureStore:
                 min_short_side=s.min_short_side,
                 mean=ex.mean,
                 std=ex.std,
-                with_tiles=self._patch_grid is None,
+                with_tiles=self._patch_grid is None or self._view_patches,
             )
             step = max(1, s.batch_size)
             chunks = [todo[i : i + step] for i in range(0, len(todo), step)]
@@ -547,7 +574,7 @@ class CachedFeatureStore:
                         except OSError as exc:
                             failures[sha] = f"キャッシュを書けない: {exc}"
                             continue
-                        if f.patches is not None:  # 計算した分も、保存したファイルのメモリマップに替えて RAM を返す
+                        if f.patches is not None or f.view_patches is not None:
                             reloaded = self._load(sha)
                             f = reloaded if reloaded is not None else f
                         features[sha] = f

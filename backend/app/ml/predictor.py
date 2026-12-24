@@ -101,7 +101,8 @@ class SklearnPredictor:
                 raise AppError("MODEL_NOT_READY", "model artifact is incomplete")
             with_tiles = bool(art.train_with_tiles)
             feats = ImageFeatures(
-                g[0], tiles, cls_vec=features.cls_vec, patches=features.patches, tile_boxes=features.tile_boxes
+                g[0], tiles, cls_vec=features.cls_vec, patches=features.patches, tile_boxes=features.tile_boxes,
+                view_patches=features.view_patches,
             )
             inp = head_input(art.head, with_tiles, feats, f"model version {bundle.version}")
             out = head.predict_images([inp], gw, with_tiles)[0]

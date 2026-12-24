@@ -18,7 +18,7 @@ from PIL import Image
 
 from app.contracts import api_models as m
 from app.main import build_container, create_app
-from app.ml import patch_heads, view_heads
+from app.ml import hierarchical, patch_heads, view_heads
 from app.ml.trainer import SklearnTrainer
 from app.pipeline.fake_extractor import FakeModelIdSettings
 
@@ -55,6 +55,8 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Env]:
     for mod in (view_heads, patch_heads):  # 小さいデータなので更新回数を減らす
         monkeypatch.setattr(mod, "EPOCHS", 30)
         monkeypatch.setattr(mod, "MIN_STEPS", 30)
+    monkeypatch.setattr(hierarchical, "EPOCHS", 15)
+    monkeypatch.setattr(hierarchical, "MIN_STEPS", 30)
     (tmp_path / "config.toml").write_text(
         '[paths]\nlibrary_root = "./library"\ntemp_dir = "./temp"\ndata_dir = "./data"\n'
         "[extractor]\nmodel_id = \"x\"\nmin_short_side = 32\n",
@@ -154,3 +156,33 @@ def test_unavailable_head_is_rejected_before_a_job_is_created(env: Env) -> None:
     assert env.client.post("/api/train").status_code == 400
     assert env.get("/api/jobs", list[m.JobResponse]) == []  # ジョブを作っていない
     assert env.client.get("/api/jobs/latest?kind=train").json() is None
+
+
+def test_hierarchical_head_trains_and_classifies_end_to_end(env: Env) -> None:
+    n_images = len(COLORS) * PER_DEST
+    set_classifier(env, head="hierarchical", train_with_tiles=False, patch_grid=4)
+    heads = {h["head"]: h for h in env.get("/api/train/heads", m.TrainHeads)["heads"]}
+    assert not heads["hierarchical"]["available"] and "タイル" in heads["hierarchical"]["reason"]
+    resp = env.client.post("/api/train")
+    assert resp.status_code == 400 and resp.json()["code"] == "INVALID_SETTINGS"
+    assert env.get("/api/jobs", list[m.JobResponse]) == []
+
+    set_classifier(env, head="hierarchical", train_with_tiles=True, patch_grid=4)
+    assert env.get("/api/train/summary", m.TrainSummary)["n_uncached"] == n_images
+    v = env.train()["model_version"]
+    assert len(patch_files(env)) == n_images
+    detail = env.get(f"/api/models/{v}", m.ModelDetail)
+    assert detail["head"] == "hierarchical" and detail["train_with_tiles"] is True
+    assert detail["metrics"]["patch_grid"] == 4 and detail["usable"]
+    assert env.get("/api/train/summary", m.TrainSummary)["n_uncached"] == 0
+
+    ids = upload_all(env)
+    before = len(patch_files(env))
+    assert env.classify(list(ids))["n_classified"] == len(ids)
+    assert len(patch_files(env)) == before + len(ids)
+    assert top_targets(env, ids) == ids
+
+    set_classifier(env, head="mlp", patch_grid=8)
+    assert env.get(f"/api/models/{v}", m.ModelDetail)["usable"]
+    assert env.classify(list(ids))["n_classified"] == len(ids)
+    assert len(patch_files(env)) == before + len(ids)

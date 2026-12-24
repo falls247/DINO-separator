@@ -25,6 +25,7 @@ from app.contracts.interfaces import (
     Trainer,
 )
 from app.contracts.types import (
+    HIERARCHICAL_HEADS,
     PATCH_HEADS,
     VIEW_HEADS,
     FeatureNeed,
@@ -86,7 +87,7 @@ def train_problem(plan: TrainPlan, trainer: Trainer) -> str | None:
         return reason
     if plan.head in PATCH_HEADS and plan.train_with_tiles:
         return "画像の細部（パッチ）で判定する方法は全体画像だけを使う。「タイルも学習に使う」を外す"
-    if plan.head in VIEW_HEADS and not plan.train_with_tiles:
+    if plan.head in VIEW_HEADS | HIERARCHICAL_HEADS and not plan.train_with_tiles:
         return "全体とタイルをまとめて判定する方法はタイルが必要。「タイルも学習に使う」をオンにする"
     return None
 
@@ -115,7 +116,7 @@ def storage_problem(
     except OSError:
         return None  # 空きが分からないときは止めない
     per = patch_bytes_per_image(need.patch_grid, features.patch_channels(), int(settings.long_side))
-    required = n_uncached(library, features, need) * per
+    required = n_uncached(library, features, need) * per * (9 if need.view_patches else 1)
     if required > free:
         gib = 1024**3
         return (

@@ -66,10 +66,13 @@ describe('学習方法の選択欄', () => {
       'パッチ平均＋線形・分類にも torch',
       'Cross-Attention Transformer（1層）・分類にも torch',
       'Cross-Attention Transformer（2層）・分類にも torch',
+      '階層型 Transformer（実験・4トークン）・分類にも torch',
+      '階層型 Transformer（実験・1トークン）・分類にも torch',
+      '階層型 Attention 平均（実験）・分類にも torch',
     ]);
     // まとまりの見出しは入力の単位で分ける
     expect(Array.from(select.querySelectorAll('optgroup')).map((g) => g.label)).toEqual(HEAD_GROUPS.map((g) => g.label));
-    expect(HEAD_GROUPS.map((g) => g.label.split('（')[0])).toEqual(['入力：全体画像の特徴', '入力：全体画像＋タイル', '入力：パッチ']);
+    expect(HEAD_GROUPS.map((g) => g.label.split('（')[0])).toEqual(['入力：全体画像の特徴', '入力：全体画像＋タイル', '入力：パッチ', '入力：全体画像＋タイルのパッチ']);
     // 方式名だけで分からないので、選択中の方法の要約と説明を名前の下に出す。ほかの方法の説明は既定では出さない
     expect(screen.getByText(/すべての振り分け先を一度に判定。.*1つのニューラルネット（MLP：多層パーセプトロン/)).toBeTruthy();
     expect(screen.getByText('MLP（既定）（選択中）')).toBeTruthy();
@@ -125,6 +128,21 @@ describe('学習方法の選択欄', () => {
     fireEvent.change(grid, { target: { value: '8' } });
     await waitFor(() => expect(f.mock.calls.some((c) => (c[1] as RequestInit | undefined)?.method === 'PUT')).toBe(true));
     expect(sentClassifier(f)).toEqual({ top_k: 3, patch_grid: 8, head: 'patch_xattn' });
+  });
+
+  it('階層型ヘッドでは 9 ビュー分の容量目安を出し、タイルが必須であることを示す', async () => {
+    mockFetch({ head: 'hierarchical', train_with_tiles: true });
+    renderIt(false);
+    const grid = (await screen.findByRole('combobox', { name: 'パッチ格子' })) as HTMLSelectElement;
+    await waitFor(() => expect(grid.disabled).toBe(false));
+    expect(Array.from(grid.options).map((o) => o.text)).toEqual([
+      '8×8（1 枚あたり最大 約 1.1 MiB）',
+      '16×16（1 枚あたり最大 約 4.5 MiB）',
+    ]);
+    await waitFor(() => expect(screen.getByText(/この正解フォルダでは約 43\.9 GiB 必要（データフォルダの空き：50\.0 GiB）/)).toBeTruthy());
+    expect(screen.getByText(/「タイルも学習に使う」をオンにする/)).toBeTruthy();
+    expect(screen.queryByText(/「タイルも学習に使う」をオフにする/)).toBeNull();
+    expect(headLabel('hierarchical')).toBe('階層型 Transformer（実験・4トークン）');
   });
 
   it('既定の方法ではパッチ格子の欄を出さない', async () => {

@@ -54,6 +54,15 @@ from app.ml.heads import (
     MlpImageHead,
     combine_rows,
 )
+from app.ml.hierarchical import (
+    HIERARCHICAL_KINDS,
+    HierarchicalImageHead,
+    HierarchicalWeights,
+    fit_hierarchical_head,
+    hierarchical_config,
+)
+from app.ml.hierarchical import effective_epochs as hierarchical_epochs
+from app.ml.hierarchical import train_steps as hierarchical_train_steps
 from app.ml.mlp_head import BATCH as MLP_BATCH
 from app.ml.mlp_head import (
     EPOCHS_GLOBAL,
@@ -99,9 +108,9 @@ LOTO_TEST_PER_TARGET = 100
 LOTO_GROUPS = 5  # MLP の分類対象抜き検証で、分類対象を分ける組の数（組ごとに1回学習する）
 BLAS_THREADS = max(1, min(4, os.cpu_count() or 1))  # 多すぎると lbfgs が遅くなる（実測）
 RANK_TARGETS = 3  # 振り分け先の候補を作るとき、第2段を適用する分類対象の数の下限
-HEADS = ("mlp", "logreg", *VIEW_KINDS, *PATCH_KINDS)
+HEADS = ("mlp", "logreg", *VIEW_KINDS, *PATCH_KINDS, *HIERARCHICAL_KINDS)
 # 推論にも torch を使う学習方法（Transformer 系。mlp・view_mean・view_attn の推論は numpy だけ）
-TORCH_INFERENCE_HEADS = frozenset({"view_mvt", "view_mvt_xy", *PATCH_KINDS})
+TORCH_INFERENCE_HEADS = frozenset({"view_mvt", "view_mvt_xy", *PATCH_KINDS, *HIERARCHICAL_KINDS})
 _GPU: list[bool] = []  # gpu_available の結果（torch の import は重いので1回だけ）
 
 
@@ -127,6 +136,15 @@ def head_input(kind: str, use_tiles: bool, f: ImageFeatures, where: object = "")
 
     パッチ特徴のヘッドは CLS と全体画像のパッチ列 (h * w, H)、座標つき（view_mvt_xy でタイルあり）は座標を足す。
     """
+    if kind in HIERARCHICAL_KINDS:
+        if (
+            f.view_patches is None
+            or f.tile_boxes is None
+            or len(f.view_patches) != len(f.tile_vecs) + 1
+            or len(f.tile_boxes) != len(f.tile_vecs)
+        ):
+            raise AppError("MODEL_NOT_READY", f"view patches and coordinates are required: {where}")
+        return HeadInput(f.global_vec, f.tile_vecs, tile_boxes=f.tile_boxes, patches=f.view_patches)
     if kind in PATCH_KINDS:
         if f.cls_vec is None or f.patches is None:
             raise AppError("MODEL_NOT_READY", f"patch features are required for {kind}: {where}")
@@ -218,6 +236,7 @@ class ClassifierArtifact:
     feature_format: str | None = None
     view: ViewHeadWeights | None = None  # head が VIEW_KINDS のときの重み
     patch: PatchHeadWeights | None = None  # head が PATCH_KINDS のときの重み
+    hierarchical: HierarchicalWeights | None = None
 
     def ref32(self) -> np.ndarray:
         return self.ref.astype(np.float32)
@@ -231,6 +250,8 @@ class ClassifierArtifact:
                 return ViewImageHead(self.head, self.view)
             if self.head in PATCH_KINDS and self.patch is not None:
                 return PatchImageHead(self.head, self.patch)
+            if self.head in HIERARCHICAL_KINDS and self.hierarchical is not None:
+                return HierarchicalImageHead(self.head, self.hierarchical)
         raise AppError("MODEL_NOT_READY", f"model artifact is incomplete or unsupported: {self.head}")
 
     def required_features(self) -> str:
@@ -365,7 +386,7 @@ def _percentile(values: np.ndarray, q: float, default: float) -> float:
 class _Image:
     """学習に使う1画像。"""
 
-    __slots__ = ("abs_path", "boxes", "cls", "dest", "g", "idx", "patches", "sha", "target", "tiles")
+    __slots__ = ("abs_path", "boxes", "cls", "dest", "g", "idx", "patches", "sha", "target", "tiles", "view_patches")
 
     def __init__(self, idx: int, s: TrainingSample, f: ImageFeatures) -> None:
         self.idx = idx
@@ -380,6 +401,7 @@ class _Image:
         )
         self.cls = f.cls_vec  # パッチつきの特徴ストアの特徴だけが持つ。patches はメモリマップのまま持つ（コピーしない）
         self.patches = f.patches
+        self.view_patches = f.view_patches
         self.boxes = f.tile_boxes  # 特徴ストアが画像の大きさを知っていればタイルの座標
 
     def rows(self) -> np.ndarray:
@@ -450,6 +472,20 @@ class SklearnTrainer:
 
         パッチ特徴のヘッドでは CLS と全体画像のパッチ列 (h * w, H) を渡す（タイルは使わない）。
         """
+        if kind in HIERARCHICAL_KINDS:
+            if not use_tiles:
+                raise AppError("JOB_FAILED", "hierarchical heads require tiles; set train_with_tiles to true")
+            result = []
+            for im in images:
+                if (
+                    im.view_patches is None
+                    or im.boxes is None
+                    or len(im.boxes) != len(im.tiles)
+                    or len(im.view_patches) != len(im.tiles) + 1
+                ):
+                    raise AppError("JOB_FAILED", f"view patches and coordinates are required: {im.abs_path}")
+                result.append(HeadInput(im.g, im.tiles, tile_boxes=im.boxes, patches=im.view_patches))
+            return result
         if kind in PATCH_KINDS:
             if use_tiles:
                 raise AppError("JOB_FAILED", "patch heads use the whole image only; set train_with_tiles to false")
@@ -877,7 +913,7 @@ class SklearnTrainer:
                 "head": artifact.head,
                 "train_with_tiles": artifact.train_with_tiles,
                 # 分類でも同じ格子で抽出する（bundle_need）。特徴ストアの署名が持つ、実際に使った格子
-                "patch_grid": signature.patch_grid if artifact.head in PATCH_KINDS else None,
+                "patch_grid": signature.patch_grid if artifact.head in PATCH_KINDS or artifact.head in HIERARCHICAL_KINDS else None,
                 "n_samples": n,
                 "n_targets": len(targets),
                 "n_destinations": len(dest_counts),
@@ -977,6 +1013,8 @@ class SklearnTrainer:
             return len(idxs) + (int(n_tiles[idxs].sum()) if use_tiles else 0)
 
         def epochs_for(idxs: np.ndarray) -> int:
+            if kind in HIERARCHICAL_KINDS:
+                return hierarchical_epochs(len(idxs))
             if kind in PATCH_KINDS:
                 return patch_epochs(len(idxs))
             if kind != "mlp":
@@ -1010,6 +1048,11 @@ class SklearnTrainer:
 
         def fit_head(idxs: np.ndarray, report: bool) -> ClassifierHead:
             on_epoch = (lambda: tick("fit")) if report else None
+            if kind in HIERARCHICAL_KINDS:
+                return fit_hierarchical_head(
+                    kind, [inputs[int(i)] for i in idxs], y_c[idxs], len(classes),
+                    epochs=epochs_for(idxs), seed=SEED, on_epoch=on_epoch,
+                )
             if kind in PATCH_KINDS:
                 return fit_patch_head(
                     kind,
@@ -1125,6 +1168,8 @@ class SklearnTrainer:
             head_config = {**mlp_config(), "train_steps": steps}
         elif kind in PATCH_KINDS:
             head_config = {**patch_config(kind), "train_steps": patch_train_steps(n)}
+        elif kind in HIERARCHICAL_KINDS:
+            head_config = {**hierarchical_config(kind), "train_steps": hierarchical_train_steps(n)}
         else:
             head_config = {**view_config(kind), "train_steps": view_train_steps(n)}
         artifact = ClassifierArtifact(
@@ -1145,6 +1190,7 @@ class SklearnTrainer:
             feature_format=final.feature_format,
             view=final.weights if isinstance(final, ViewImageHead) else None,
             patch=final.weights if isinstance(final, PatchImageHead) else None,
+            hierarchical=final.weights if isinstance(final, HierarchicalImageHead) else None,
         )
         return self._finish(
             artifact,

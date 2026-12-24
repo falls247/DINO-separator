@@ -84,7 +84,7 @@ const FOLDERS: [string, number][] = [
 ];
 
 type HeadName = NonNullable<SettingsBody['classifier']['head']>;
-const HEAD_NAMES: HeadName[] = ['mlp', 'logreg', 'view_mean', 'view_attn', 'view_mvt', 'view_mvt_xy', 'patch_mean', 'patch_xattn', 'patch_xattn2'];
+const HEAD_NAMES: HeadName[] = ['mlp', 'logreg', 'view_mean', 'view_attn', 'view_mvt', 'view_mvt_xy', 'patch_mean', 'patch_xattn', 'patch_xattn2', 'hierarchical', 'hierarchical_1', 'hierarchical_mean'];
 
 const DEFAULT_SETTINGS: SettingsBody = {
   paths: { library_root: LIBRARY_ROOT, temp_dir: 'D:/dino-separator/temp', unknown_dest: null, data_dir: './data' },
@@ -410,7 +410,7 @@ export class MockDb {
     return {
       head,
       train_with_tiles: this.settings.classifier.train_with_tiles ?? false,
-      patch_grid: head.startsWith('patch_') ? (this.settings.classifier.patch_grid ?? 16) : null,
+      patch_grid: head.startsWith('patch_') || head.startsWith('hierarchical') ? (this.settings.classifier.patch_grid ?? 16) : null,
       n_samples: nImages,
       n_targets: targets.length,
       n_destinations: trainable.length,
@@ -524,7 +524,7 @@ export class MockDb {
     const heads = HEAD_NAMES.map((head) => {
       const reason = head.startsWith('patch_') && c.train_with_tiles
         ? '画像の細部（パッチ）で判定する方法は全体画像だけを使う。「タイルも学習に使う」を外す'
-        : head.startsWith('view_') && !c.train_with_tiles
+        : (head.startsWith('view_') || head.startsWith('hierarchical')) && !c.train_with_tiles
           ? '全体とタイルをまとめて判定する方法はタイルが必要。「タイルも学習に使う」をオンにする'
           : null;
       return { head, available: reason == null, reason };

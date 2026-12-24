@@ -70,6 +70,7 @@ class ImageFeatures:
     # タイルの正規化座標 (T, 4)（x0, y0, x1, y1 を画像の幅・高さで割ったもの）。画像の大きさが分かるときだけ入る
     # （FeatureNeed.tile_boxes なら必ず入る）。tile_vecs と同じ並び
     tile_boxes: np.ndarray | None = None
+    view_patches: tuple[np.ndarray, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -126,6 +127,7 @@ class FeatureSignature:
 VIEW_HEADS = frozenset({"view_mean", "view_attn", "view_mvt", "view_mvt_xy"})  # 全体＋タイルを統合（タイルが必要）
 BOX_HEADS = frozenset({"view_mvt_xy"})  # タイルの座標も使う
 PATCH_HEADS = frozenset({"patch_mean", "patch_xattn", "patch_xattn2"})  # 全体画像のパッチ格子（タイルは使わない）
+HIERARCHICAL_HEADS = frozenset({"hierarchical", "hierarchical_1", "hierarchical_mean"})
 
 
 @dataclass(frozen=True)
@@ -139,6 +141,7 @@ class FeatureNeed:
 
     patch_grid: int | None = None
     tile_boxes: bool = False
+    view_patches: bool = False
 
 
 @dataclass(frozen=True)
@@ -152,8 +155,9 @@ class TrainPlan:
     @property
     def need(self) -> FeatureNeed:
         return FeatureNeed(
-            patch_grid=self.patch_grid if self.head in PATCH_HEADS else None,
-            tile_boxes=self.head in BOX_HEADS and self.train_with_tiles,
+            patch_grid=self.patch_grid if self.head in PATCH_HEADS | HIERARCHICAL_HEADS else None,
+            tile_boxes=self.head in BOX_HEADS | HIERARCHICAL_HEADS and self.train_with_tiles,
+            view_patches=self.head in HIERARCHICAL_HEADS,
         )
 
 
@@ -161,9 +165,11 @@ def bundle_need(metrics: Mapping[str, Any]) -> FeatureNeed | None:
     """版の推論に要る特徴（ModelBundle.metrics の head・train_with_tiles・patch_grid から決める。model.joblib を
     読まない）。パッチ格子の記録がないパッチ特徴の版は None（分からない）。"""
     h = metrics.get("head") or "logreg"
-    if h in PATCH_HEADS:
+    if h in PATCH_HEADS | HIERARCHICAL_HEADS:
         grid = metrics.get("patch_grid")
-        return None if grid is None else FeatureNeed(patch_grid=int(grid))
+        return None if grid is None else FeatureNeed(
+            patch_grid=int(grid), tile_boxes=h in HIERARCHICAL_HEADS, view_patches=h in HIERARCHICAL_HEADS
+        )
     return FeatureNeed(tile_boxes=h in BOX_HEADS and bool(metrics.get("train_with_tiles")))
 
 

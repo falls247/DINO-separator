@@ -8,7 +8,9 @@ import logging
 import math
 import os
 import tempfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Generator, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -20,7 +22,11 @@ from app.ml.heads import FEATURES_VIEW_PATCHES, HeadInput, HeadOutput
 
 log = logging.getLogger(__name__)
 
-HIERARCHICAL_KINDS = {"hierarchical": (4, False), "hierarchical_1": (1, False), "hierarchical_mean": (4, True)}
+HIERARCHICAL_KINDS = {
+    "hierarchical": (4, False),
+    "hierarchical_1": (1, False),
+    "hierarchical_mean": (4, True),
+}
 
 EMBED = 256
 N_HEADS = 4
@@ -30,10 +36,10 @@ DROPOUT = 0.1
 LR = 1e-3
 WEIGHT_DECAY = 0.05
 LABEL_SMOOTHING = 0.1
-BATCH = 16
+BATCH = 32
 EPOCHS = 30
 MIN_STEPS = 600
-PREDICT_CHUNK = 8
+PREDICT_CHUNK = 32
 
 
 def effective_epochs(n_images: int) -> int:
@@ -162,6 +168,61 @@ def pad_features(
     return tokens, patch_mask, view_mask, boxes
 
 
+def _load_ahead(
+    pool: ThreadPoolExecutor,
+    samples: Sequence[HierarchicalFeatures],
+    batches: Sequence[np.ndarray],
+    stage: Callable[[tuple[np.ndarray, ...]], tuple[Any, ...]],
+) -> Generator[tuple[np.ndarray, tuple[Any, ...]], None, None]:
+    def load(indices: np.ndarray) -> tuple[Any, ...]:
+        tokens, patch_mask, view_mask, boxes = pad_features([samples[int(i)] for i in indices])
+        # 有効ビューの位置を CPU で確定し、GPU 上のブール添字による同期を避ける。
+        return stage((tokens, patch_mask, view_mask, boxes, np.flatnonzero(view_mask)))
+
+    if len(batches) <= 1:
+        for indices in batches:
+            yield indices, load(indices)
+        return
+
+    pending = pool.submit(load, batches[0])
+    try:
+        for offset, indices in enumerate(batches):
+            arrays = pending.result()
+            if offset + 1 < len(batches):
+                pending = pool.submit(load, batches[offset + 1])
+            yield indices, arrays
+    finally:
+        pending.cancel()
+
+
+def _use_bf16(torch: Any, device: str) -> bool:
+    if torch.device(device).type != "cuda":
+        return False
+    with torch.cuda.device(device):
+        return bool(torch.cuda.is_bf16_supported(including_emulation=False))
+
+
+def _autocast(torch: Any, device: str, bf16: bool) -> Any:
+    if bf16:
+        with torch.cuda.device(device):
+            return torch.autocast(device_type="cuda", dtype=torch.bfloat16)
+    return nullcontext()
+
+
+def _stage_batch(torch: Any, arrays: tuple[np.ndarray, ...], device: str) -> tuple[Any, ...]:
+    tensors = tuple(torch.from_numpy(array) for array in arrays)
+    if torch.device(device).type == "cuda":
+        try:
+            return tuple(tensor.pin_memory() for tensor in tensors)
+        except torch.cuda.OutOfMemoryError:
+            log.warning("階層型ヘッドのピン留めメモリが不足したため、通常のメモリで転送する")
+    return tensors
+
+
+def _to_device(tensor: Any, device: str) -> Any:
+    return tensor.to(device, non_blocking=device.startswith("cuda") and tensor.is_pinned())
+
+
 def make_model(
     torch: Any, dim: int, classes: int, queries: int = 4, mean_views: bool = False
 ) -> Any:
@@ -178,24 +239,26 @@ def make_model(
             self.kind = nn.Embedding(2, EMBED)
             self.position = nn.Linear(4, EMBED)
             self.summary = nn.Parameter(torch.randn(1, 1, EMBED) * 0.02)
-            layer = nn.TransformerEncoderLayer(EMBED, N_HEADS, FFN, dropout=DROPOUT, batch_first=True)
-            self.global_encoder = nn.TransformerEncoder(layer, LAYERS)
+            layer = nn.TransformerEncoderLayer(
+                EMBED, N_HEADS, FFN, dropout=DROPOUT, batch_first=True
+            )
+            self.global_encoder = nn.TransformerEncoder(layer, LAYERS, enable_nested_tensor=False)
             self.classifier = nn.Linear(EMBED, classes)
 
-        def forward(self, tokens: Any, patch_mask: Any, view_mask: Any, boxes: Any) -> Any:
+        def forward(
+            self, tokens: Any, patch_mask: Any, view_mask: Any, boxes: Any, valid: Any = None
+        ) -> Any:
             batch, views, patches, _ = tokens.shape
-            valid = view_mask.reshape(-1)
-            flat_tokens = tokens.reshape(batch * views, patches, dim)[valid]
-            flat_mask = patch_mask.reshape(batch * views, patches)[valid]
-            if not bool(flat_mask.any(dim=1).all()):
-                raise ValueError("有効パッチのないビュー")
+            if valid is None:
+                valid = view_mask.reshape(-1).nonzero(as_tuple=True)[0]
+            flat_tokens = tokens.reshape(batch * views, patches, dim).index_select(0, valid)
+            flat_mask = patch_mask.reshape(batch * views, patches).index_select(0, valid)
             embedded = self.projection(flat_tokens.float())
             query = self.queries.unsqueeze(0).expand(len(embedded), -1, -1)
             local, _ = self.local(
                 query, embedded, embedded, key_padding_mask=~flat_mask, need_weights=False
             )
-            packed = embedded.new_zeros((batch * views, queries, EMBED))
-            packed[valid] = local
+            packed = local.new_zeros((batch * views, queries, EMBED)).index_copy_(0, valid, local)
             packed = packed.reshape(batch, views, queries, EMBED)
             kinds = torch.ones((batch, views), dtype=torch.long, device=tokens.device)
             kinds[:, 0] = 0
@@ -259,7 +322,18 @@ class HierarchicalImageHead:
                 {key: torch.from_numpy(np.asarray(value)) for key, value in weights.state.items()}
             )
             self._dev = self.device or ("cuda" if torch.cuda.is_available() else "cpu")
+            try:
+                model.to(self._dev)
+            except torch.cuda.OutOfMemoryError:
+                if torch.device(self._dev).type != "cuda":
+                    raise
+            else:
+                self._model = model.eval()
+                return torch, self._model
+            log.warning("階層型ヘッドの配置で VRAM が不足したため、CPU で推論する")
+            self._dev = "cpu"
             self._model = model.to(self._dev).eval()
+            torch.cuda.empty_cache()
         return torch, self._model
 
     def predict_images(
@@ -296,27 +370,42 @@ class HierarchicalImageHead:
                 raise AppError("MODEL_NOT_READY", str(exc)) from exc
             samples.append(sample)
         torch, model = self._net()
+        bf16 = _use_bf16(torch, self._dev)
         outputs: list[HeadOutput] = []
-        for start in range(0, len(samples), PREDICT_CHUNK):
-            arrays = pad_features(samples[start : start + PREDICT_CHUNK])
+        order = np.arange(len(samples))
+        batches = [
+            order[start : start + PREDICT_CHUNK] for start in range(0, len(samples), PREDICT_CHUNK)
+        ]
 
-            def run(dev: str, batch: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] = arrays) -> np.ndarray:
-                with torch.inference_mode():
-                    logits = model(*(torch.from_numpy(array).to(dev) for array in batch))
-                    probability: np.ndarray = torch.softmax(logits.double(), dim=1).cpu().numpy()
-                    return probability
+        def run(batch: tuple[Any, ...]) -> np.ndarray:
+            with torch.inference_mode():
+                with _autocast(torch, self._dev, bf16):
+                    logits = model(*(_to_device(tensor, self._dev) for tensor in batch))
+                probability: np.ndarray = torch.softmax(logits.double(), dim=1).cpu().numpy()
+                return probability
 
-            try:
-                probs = run(self._dev)
-            except torch.cuda.OutOfMemoryError:
-                if self._dev == "cpu":
-                    raise
+        def stage(arrays: tuple[np.ndarray, ...]) -> tuple[Any, ...]:
+            return _stage_batch(torch, arrays, self._dev)
+
+        with (
+            ThreadPoolExecutor(max_workers=1, thread_name_prefix="hierarchical-load") as pool,
+            closing(_load_ahead(pool, samples, batches, stage)) as loaded,
+        ):
+            for _, arrays in loaded:
+                try:
+                    probs = run(arrays)
+                except torch.cuda.OutOfMemoryError:
+                    if torch.device(self._dev).type != "cuda":
+                        raise
+                else:
+                    outputs.extend(HeadOutput(p, None) for p in probs)
+                    continue
                 log.warning("階層型ヘッドの推論で VRAM が不足したため、CPU で続ける")
-                torch.cuda.empty_cache()
                 self._dev = "cpu"
                 model.to("cpu")
-                probs = run("cpu")
-            outputs.extend(HeadOutput(p, None) for p in probs)
+                torch.cuda.empty_cache()
+                bf16 = False
+                outputs.extend(HeadOutput(p, None) for p in run(arrays))
         return outputs
 
 
@@ -324,7 +413,7 @@ def _train_hierarchical(
     torch: Any,
     device: str,
     kind: str,
-    inputs: Sequence[HeadInput],
+    samples: Sequence[HierarchicalFeatures],
     labels: np.ndarray,
     classes: int,
     epochs: int,
@@ -332,12 +421,12 @@ def _train_hierarchical(
     on_epoch: Callable[[], None] | None,
 ) -> HierarchicalWeights:
     queries, mean_views = HIERARCHICAL_KINDS[kind]
-    assert inputs[0].patches is not None
-    dim = inputs[0].patches[0].shape[-1]
+    dim = samples[0].patches[0].shape[-1]
     torch.manual_seed(seed)
     model = make_model(torch, dim, classes, queries, mean_views).to(device).train()
+    bf16 = _use_bf16(torch, device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=LR, weight_decay=WEIGHT_DECAY)
-    per_epoch = max(1, math.ceil(len(inputs) / BATCH))
+    per_epoch = max(1, math.ceil(len(samples) / BATCH))
     scheduler = torch.optim.lr_scheduler.OneCycleLR(
         optimizer, max_lr=LR, total_steps=epochs * per_epoch
     )
@@ -345,32 +434,29 @@ def _train_hierarchical(
     weights = np.sqrt(len(labels) / (classes * np.maximum(counts, 1))) * (counts > 0)
     weight = torch.tensor(weights, dtype=torch.float32, device=device)
     rng = np.random.default_rng(seed)
-    for _ in range(epochs):
-        order = rng.permutation(len(inputs))
-        for start in range(0, len(order), BATCH):
-            indices = order[start : start + BATCH]
-            samples = []
-            for index in indices:
-                item = inputs[int(index)]
-                if item.patches is None or item.tile_boxes is None:
-                    raise AppError("JOB_FAILED", "view patches and tile coordinates are required")
-                boxes = np.vstack((np.array([[0, 0, 1, 1]], dtype=np.float32), item.tile_boxes))
-                try:
-                    samples.append(HierarchicalFeatures(tuple(item.patches), boxes))
-                except ValueError as exc:
-                    raise AppError("JOB_FAILED", str(exc)) from exc
-            arrays = pad_features(samples)
-            logits = model(*(torch.from_numpy(array).to(device) for array in arrays))
-            target = torch.from_numpy(np.asarray(labels[indices], dtype=np.int64)).to(device)
-            loss = torch.nn.functional.cross_entropy(
-                logits, target, weight=weight, label_smoothing=LABEL_SMOOTHING
-            )
-            optimizer.zero_grad()
-            loss.backward()
-            optimizer.step()
-            scheduler.step()
-        if on_epoch is not None:
-            on_epoch()
+
+    def stage(arrays: tuple[np.ndarray, ...]) -> tuple[Any, ...]:
+        return _stage_batch(torch, arrays, device)
+
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="hierarchical-load") as pool:
+        for _ in range(epochs):
+            order = rng.permutation(len(samples))
+            batches = [order[start : start + BATCH] for start in range(0, len(order), BATCH)]
+            with closing(_load_ahead(pool, samples, batches, stage)) as loaded:
+                for indices, batch in loaded:
+                    optimizer.zero_grad()
+                    (target_cpu,) = stage((np.asarray(labels[indices], dtype=np.int64),))
+                    target = _to_device(target_cpu, device)
+                    with _autocast(torch, device, bf16):
+                        logits = model(*(_to_device(tensor, device) for tensor in batch))
+                        loss = torch.nn.functional.cross_entropy(
+                            logits, target, weight=weight, label_smoothing=LABEL_SMOOTHING
+                        )
+                    loss.backward()
+                    optimizer.step()
+                    scheduler.step()
+            if on_epoch is not None:
+                on_epoch()
     model.eval()
     return model_weights(model, dim, classes, queries, mean_views)
 
@@ -392,20 +478,32 @@ def fit_hierarchical_head(
         raise AppError("INTERNAL", f"unknown hierarchical head: {kind}")
     if not inputs:
         raise AppError("JOB_FAILED", "view patches are required")
+    samples = []
     for item in inputs:
         if not item.patches or item.tile_boxes is None:
             raise AppError("JOB_FAILED", "view patches and tile coordinates are required")
         if len(item.patches) != len(item.tile_boxes) + 1:
             raise AppError("JOB_FAILED", "view and patch counts differ")
+        boxes = np.vstack((np.array([[0, 0, 1, 1]], dtype=np.float32), item.tile_boxes))
+        try:
+            samples.append(HierarchicalFeatures(tuple(item.patches), boxes))
+        except ValueError as exc:
+            raise AppError("JOB_FAILED", str(exc)) from exc
     dev = device or ("cuda" if torch.cuda.is_available() else "cpu")
     try:
-        weights_out = _train_hierarchical(torch, dev, kind, inputs, labels, classes, epochs, seed, on_epoch)
+        weights_out = _train_hierarchical(
+            torch, dev, kind, samples, labels, classes, epochs, seed, on_epoch
+        )
     except torch.cuda.OutOfMemoryError:
-        if dev == "cpu":
+        if torch.device(dev).type != "cuda":
             raise
-        log.warning("階層型ヘッドの学習で VRAM が不足したため、CPU でやり直す")
-        torch.cuda.empty_cache()
-        weights_out = _train_hierarchical(torch, "cpu", kind, inputs, labels, classes, epochs, seed, on_epoch)
+    else:
+        return HierarchicalImageHead(kind, weights_out, device)
+    log.warning("階層型ヘッドの学習で VRAM が不足したため、CPU でやり直す")
+    torch.cuda.empty_cache()
+    weights_out = _train_hierarchical(
+        torch, "cpu", kind, samples, labels, classes, epochs, seed, on_epoch
+    )
     return HierarchicalImageHead(kind, weights_out, device)
 
 

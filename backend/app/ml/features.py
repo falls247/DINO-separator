@@ -72,15 +72,25 @@ def pool_grid(grid: np.ndarray, size: int) -> np.ndarray:
     oh, ow = (h, w) if size <= 0 else (min(h, size), min(w, size))
     if (oh, ow) == (h, w):
         return np.asarray(grid)
-    out = np.empty((oh, ow, grid.shape[2]), dtype=np.float32)
-    ys = [(i * h // oh, -(-(i + 1) * h // oh)) for i in range(oh)]
-    xs = [(j * w // ow, -(-(j + 1) * w // ow)) for j in range(ow)]
-    g = np.asarray(grid, dtype=np.float32)
-    for i, (y0, y1) in enumerate(ys):
-        rows = g[y0:y1].mean(axis=0)  # (w, D)
-        for j, (x0, x1) in enumerate(xs):
-            out[i, j] = rows[x0:x1].mean(axis=0)
-    return out
+
+    def pool_axis(values: np.ndarray, count: int) -> np.ndarray:
+        length = len(values)
+        if length == count:
+            return values
+        window, remainder = divmod(length, count)
+        if not remainder:
+            return values.reshape(count, window, *values.shape[1:]).mean(axis=1)
+        # 端数があれば区間が重なる。片軸ずつ全チャネルをまとめて平均する。
+        return np.stack(
+            [
+                values[i * length // count : -(-(i + 1) * length // count)].mean(axis=0)
+                for i in range(count)
+            ]
+        )
+
+    # float16 へ変換する前の丸め順序を保つため、高さ、幅の順に平均する。
+    rows = pool_axis(np.asarray(grid, dtype=np.float32), oh)
+    return np.ascontiguousarray(pool_axis(rows.swapaxes(0, 1), ow).swapaxes(0, 1))
 
 
 def patch_params(patch_grid: int) -> str:
@@ -93,10 +103,14 @@ def default_workers() -> int:
     return max(1, min(4, (os.cpu_count() or 2) - 1))
 
 
-DEFAULT_PATCH_CHANNELS = 1024  # 既定のモデル（ViT-L/16）のパッチの次元。キャッシュがないときの容量の見積もり用
+DEFAULT_PATCH_CHANNELS = (
+    1024  # 既定のモデル（ViT-L/16）のパッチの次元。キャッシュがないときの容量の見積もり用
+)
 
 
-Prepared = tuple[list[np.ndarray], tuple[int, int]]  # ([全体ビュー, タイル...], EXIF 回転後の (幅, 高さ))
+Prepared = tuple[
+    list[np.ndarray], tuple[int, int]
+]  # ([全体ビュー, タイル...], EXIF 回転後の (幅, 高さ))
 
 
 def _prepare(
@@ -216,14 +230,19 @@ class CachedFeatureStore:
         self._view_patches = view_patches
         self._settings = settings
         self._db = db
-        self._shared = _shared or _Shared(extractor, extractor_factory or partial(DinoExtractor, output=output_mode))
+        self._shared = _shared or _Shared(
+            extractor, extractor_factory or partial(DinoExtractor, output=output_mode)
+        )
         self._shared.siblings.setdefault((patch_grid, view_patches), self)
         self._batch_cap: int | None = None  # OOM で下げた上限。プロセス内で保持
         self._workers = max(1, workers or default_workers())  # 前処理のスレッド数
 
     def _for(self, need: FeatureNeed | None) -> CachedFeatureStore:
         """need の構成のストア。None・同じ格子なら自分。違う格子は兄弟を作って使い回す。"""
-        if need is None or (need.patch_grid, need.view_patches) == (self._patch_grid, self._view_patches):
+        if need is None or (need.patch_grid, need.view_patches) == (
+            self._patch_grid,
+            self._view_patches,
+        ):
             return self
         grid = need.patch_grid
         if grid is not None and grid < 0:
@@ -271,7 +290,9 @@ class CachedFeatureStore:
         path = self._lookup(sha256)
         if path is None:
             return 0
-        return _file_size(path) + (_file_size(patches_path(path)) if self._patch_grid is not None else 0)
+        return _file_size(path) + (
+            _file_size(patches_path(path)) if self._patch_grid is not None else 0
+        )
 
     def get_or_compute(
         self,
@@ -295,7 +316,8 @@ class CachedFeatureStore:
         return (
             model_identity(self._settings),
             PREPROCESS_VERSION,
-            _params(self._settings, self._output_mode, self._patch_grid) + (":views-v1" if self._view_patches else ""),
+            _params(self._settings, self._output_mode, self._patch_grid)
+            + (":views-v1" if self._view_patches else ""),
         )
 
     def _rel_path(self, sha: str) -> str:
@@ -332,18 +354,30 @@ class CachedFeatureStore:
                 g, t = z["global_vec"], z["tile_vecs"]
                 cls = z["cls_vec"] if self._patch_grid is not None else None
                 lengths = z["view_lengths"] if self._view_patches else None
-                size = (int(z["image_size"][0]), int(z["image_size"][1])) if "image_size" in z.files else None
+                size = (
+                    (int(z["image_size"][0]), int(z["image_size"][1]))
+                    if "image_size" in z.files
+                    else None
+                )
             boxes = self._boxes(size, len(t))
             if self._patch_grid is None:
                 return ImageFeatures(global_vec=g, tile_vecs=t, tile_boxes=boxes)
             # 読み込みはメモリマップ（使う側がバッチごとに読む）。全件を RAM に載せない
             grid = np.load(patches_path(path), mmap_mode="r")
             if lengths is not None:
-                if len(lengths) != len(t) + 1 or np.any(lengths <= 0) or int(lengths.sum()) != len(grid):
+                if (
+                    len(lengths) != len(t) + 1
+                    or np.any(lengths <= 0)
+                    or int(lengths.sum()) != len(grid)
+                ):
                     return None
                 patches = tuple(np.split(grid, np.cumsum(lengths)[:-1]))
-                return ImageFeatures(global_vec=g, tile_vecs=t, cls_vec=cls, tile_boxes=boxes, view_patches=patches)
-            return ImageFeatures(global_vec=g, tile_vecs=t, cls_vec=cls, patches=grid, tile_boxes=boxes)
+                return ImageFeatures(
+                    global_vec=g, tile_vecs=t, cls_vec=cls, tile_boxes=boxes, view_patches=patches
+                )
+            return ImageFeatures(
+                global_vec=g, tile_vecs=t, cls_vec=cls, patches=grid, tile_boxes=boxes
+            )
         except Exception:  # 壊れたキャッシュは未計算として扱う
             return None
 
@@ -378,10 +412,14 @@ class CachedFeatureStore:
             vp = f.view_patches
             arrays["cls_vec"] = f.cls_vec
             arrays["view_lengths"] = np.asarray([len(patch) for patch in vp], dtype=np.int64)
-            _write_atomic(patches_path(path), lambda fh: np.save(fh, np.concatenate(vp).astype(np.float16)))
+            _write_atomic(
+                patches_path(path), lambda fh: np.save(fh, np.concatenate(vp).astype(np.float16))
+            )
         elif f.patches is not None and f.cls_vec is not None:
             arrays["cls_vec"] = f.cls_vec
-            _write_atomic(patches_path(path), lambda fh: np.save(fh, np.asarray(f.patches, dtype=np.float16)))
+            _write_atomic(
+                patches_path(path), lambda fh: np.save(fh, np.asarray(f.patches, dtype=np.float16))
+            )
         _write_atomic(path, lambda fh: np.savez(fh, **arrays))
         with self._db.transaction() as conn:
             conn.execute(
@@ -456,7 +494,10 @@ class CachedFeatureStore:
             view_patches = None
             if self._view_patches:
                 parts = [vecs[sha][i] for i in range(len(views))]
-                if any(not np.isfinite(part[1]).all() or not np.isfinite(part[2]).all() for part in parts):
+                if any(
+                    not np.isfinite(part[1]).all() or not np.isfinite(part[2]).all()
+                    for part in parts
+                ):
                     failures[sha] = "特徴に NaN/Inf が含まれる"
                     continue
                 cls = parts[0][1]
@@ -559,7 +600,10 @@ class CachedFeatureStore:
                     nxt = chunks[k + 1] if k + 1 < len(chunks) else []
                     ahead = [(ref, pool.submit(prep, ref.abs_path)) for ref in nxt]
                     items: list[tuple[str, Prepared]] = []
-                    for ref, fut in current:  # 投入順に受け取る（件数と報告の順を直列のときと同じにする）
+                    for (
+                        ref,
+                        fut,
+                    ) in current:  # 投入順に受け取る（件数と報告の順を直列のときと同じにする）
                         prepared = fut.result()
                         if isinstance(prepared, str):
                             failures[ref.sha256] = prepared
@@ -612,7 +656,9 @@ def _file_size(p: Path) -> int:
         return 0
 
 
-def prune(db: Database, data_dir: Path, keep_model_id: str, dry_run: bool = False) -> dict[str, int]:
+def prune(
+    db: Database, data_dir: Path, keep_model_id: str, dry_run: bool = False
+) -> dict[str, int]:
     """現在の model_id・PREPROCESS_VERSION 以外の行と、索引にないファイル・一時ファイルを消す。
 
     前処理パラメータ（長辺など）は CLI からは分からないため、model_id と版だけで判定する。
@@ -620,7 +666,9 @@ def prune(db: Database, data_dir: Path, keep_model_id: str, dry_run: bool = Fals
     removed = {"rows": 0, "files": 0, "tmp": 0, "bytes": 0}
     root = data_dir / FEATURES_DIR
     with db.connect() as conn:
-        rows = conn.execute("SELECT rowid, model_id, preprocess_version, rel_path FROM features").fetchall()
+        rows = conn.execute(
+            "SELECT rowid, model_id, preprocess_version, rel_path FROM features"
+        ).fetchall()
         indexed: set[str] = set()
         for r in rows:
             path = data_dir / r["rel_path"]
